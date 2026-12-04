@@ -28,6 +28,18 @@
 &gpiob { status = "okay"; };
 &gpioa { status = "okay"; };
 &pinctrl {
+    led_red_sleep: led-red-sleep {
+        group1 { psels = <RTL87X2G_PSEL(SW_MODE, P0_4, DIR_OUT, DRV_HIGH, PULL_NONE)>; };
+    };
+    led_green_sleep: led-green-sleep {
+        group1 { psels = <RTL87X2G_PSEL(SW_MODE, P1_0, DIR_OUT, DRV_HIGH, PULL_NONE)>; };
+    };
+    led_blue_sleep: led-blue-sleep {
+        group1 { psels = <RTL87X2G_PSEL(SW_MODE, P1_1, DIR_OUT, DRV_HIGH, PULL_NONE)>; };
+    };
+    battery_adc: battery-adc {
+        group1 { psels = <RTL87X2G_PSEL(SW_MODE, P2_3, DIR_IN, DRV_LOW, PULL_NONE)>; };
+    };
     led_pwm3: led-pwm3 {
         group1 { psels = <RTL87X2G_PSEL(TIMER_PWM3, P0_4, DIR_OUT, DRV_LOW, PULL_DOWN)>; };
     };
@@ -38,13 +50,20 @@
         group1 { psels = <RTL87X2G_PSEL(TIMER_PWM5, P1_1, DIR_OUT, DRV_LOW, PULL_DOWN)>; };
     };
 };
+&adc {
+    status = "okay";
+    pinctrl-0 = <&battery_adc>;
+    pinctrl-names = "default";
+    is-bypass-mode = <0x08>;
+};
 &timer3 {
     status = "okay";
     prescaler = <1>;
     pwm3: pwm3 {
         status = "okay";
         pinctrl-0 = <&led_pwm3>;
-        pinctrl-names = "default";
+        pinctrl-1 = <&led_red_sleep>;
+        pinctrl-names = "default", "sleep";
     };
 };
 &timer4 {
@@ -53,7 +72,8 @@
     pwm4: pwm4 {
         status = "okay";
         pinctrl-0 = <&led_pwm4>;
-        pinctrl-names = "default";
+        pinctrl-1 = <&led_green_sleep>;
+        pinctrl-names = "default", "sleep";
     };
 };
 &timer5 {
@@ -62,7 +82,8 @@
     pwm5: pwm5 {
         status = "okay";
         pinctrl-0 = <&led_pwm5>;
-        pinctrl-names = "default";
+        pinctrl-1 = <&led_blue_sleep>;
+        pinctrl-names = "default", "sleep";
     };
 };
 &flash {

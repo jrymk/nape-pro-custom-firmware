@@ -4,9 +4,19 @@
 #include <rtl_pinmux.h>
 #include <rtl_rcc.h>
 #include <rtl_spi3w.h>
+#include <string.h>
 #include <zephyr/kernel.h>
 static uint8_t product_id;
+static uint8_t sleep_registers[4], sleep_valid;
+void nape_sensor_power_status(uint8_t out[48]) {
+  memset(out, 0, 48);
+  memcpy(out, "NPSR", 4);
+  out[4] = 1;
+  out[5] = sleep_valid;
+  memcpy(out + 8, sleep_registers, sizeof(sleep_registers));
+}
 static uint16_t current_dpi;
+static bool bus_suspended;
 static int ready(void) {
   for (unsigned i = 0; i < 200; i++) {
     if (SPI3W_GetFlagStatus(SPI3W_FLAG_BUSY) != SET)
@@ -16,6 +26,7 @@ static int ready(void) {
   return -ETIMEDOUT;
 }
 static int read_reg(uint8_t reg, uint8_t *out) {
+  nape_sensor_resume_bus();
   int rc = ready();
   if (rc)
     return rc;
@@ -34,6 +45,7 @@ static int read_reg(uint8_t reg, uint8_t *out) {
   return -ETIMEDOUT;
 }
 static int write_reg(uint8_t reg, uint8_t val) {
+  nape_sensor_resume_bus();
   int rc = ready();
   if (rc)
     return rc;
@@ -116,6 +128,11 @@ int nape_sensor_init(void) {
   read_reg(3, &unused);
   read_reg(4, &unused);
   read_reg(0x12, &unused);
+  /* Read-only snapshot: operation mode and the three sensor sleep stages. */
+  const uint8_t sleep_addresses[] = {0x05, 0x0a, 0x0b, 0x0c};
+  for (unsigned i = 0; i < ARRAY_SIZE(sleep_addresses); ++i)
+    if (!read_reg(sleep_addresses[i], &sleep_registers[i]))
+      sleep_valid |= BIT(i);
   current_dpi = 0;
   return nape_sensor_dpi(1600);
 }
@@ -142,4 +159,27 @@ int nape_sensor_read(int16_t *x, int16_t *y) {
   *x = xx >= 2048 ? xx - 4096 : xx;
   *y = yy >= 2048 ? yy - 4096 : yy;
   return 0;
+}
+
+/* Preserve only configuration, never replay the command/data register. Sensor
+ * supply and motion detection remain enabled for ball-motion wake. */
+static uint32_t saved_bus_config;
+bool nape_sensor_can_sleep(void) {
+  return product_id == 0x30 && !nape_sensor_motion_pending() &&
+         (bus_suspended || SPI3W_GetFlagStatus(SPI3W_FLAG_BUSY) != SET);
+}
+void nape_sensor_suspend_bus(void) {
+  if (bus_suspended)
+    return;
+  saved_bus_config = SPI3W->SPI3W_CONFIG;
+  SPI3W_Cmd(DISABLE);
+  RCC_PeriphClockCmd(APBPeriph_SPI3W, APBPeriph_SPI3W_CLOCK, DISABLE);
+  bus_suspended = true;
+}
+void nape_sensor_resume_bus(void) {
+  if (!bus_suspended)
+    return;
+  RCC_PeriphClockCmd(APBPeriph_SPI3W, APBPeriph_SPI3W_CLOCK, ENABLE);
+  SPI3W->SPI3W_CONFIG = saved_bus_config;
+  bus_suspended = false;
 }

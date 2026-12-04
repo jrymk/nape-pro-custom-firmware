@@ -1,0 +1,4 @@
+#include "bluetooth.overlay"
+/* Keep the combined RAM span fixed; allocate room for both host queues. */
+&ram_data { reg = <0x100c00 0x1e000>; };
+&ram_code { reg = <0x11ec00 0x15000>; };

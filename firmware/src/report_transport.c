@@ -1,9 +1,13 @@
 #include "report_transport.h"
+#include "board_input.h"
+#include "hid_key_reports.h"
 #include <string.h>
+#include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
-#include <zephyr/usb/class/usb_hid.h>
 #include <zephyr/usb/usb_device.h>
+/* usb_hid.h depends on device and USB setup types from the headers above. */
+#include <zephyr/usb/class/usb_hid.h>
 static const struct device *hid;
 static atomic_t configured;
 static uint8_t multipliers[3] = {3, 0, 0};
@@ -19,14 +23,10 @@ static const uint8_t descriptor[] = {
     0x26, 0xff, 0x7f, 0x75, 16, 0x95, 1, 0x81, 6, 0xc0, 0xa1, 2, 0x85, 3, 0x09,
     0x48, 0x15, 0, 0x25, 1, 0x35, 1, 0x45, 120, 0x75, 8, 0x95, 1, 0xb1, 2, 0x85,
     1, 0x05, 0x0c, 0x0a, 0x38, 2, 0x35, 0, 0x45, 0, 0x16, 1, 0x80, 0x26, 0xff,
-    0x7f, 0x75, 16, 0x95, 1, 0x81, 6, 0xc0, 0xc0, 0xc0, 0x05, 1, 0x09, 6, 0xa1,
-    1, 0x85, 2, 0x05, 7, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0, 0x25, 1, 0x75, 1,
-    0x95, 8, 0x81, 2, 0x75, 8, 0x95, 1, 0x81, 1, 0x19, 0, 0x29, 0x73, 0x15, 0,
-    0x25, 0x73, 0x75, 8, 0x95, 6, 0x81, 0, 0xc0,
-    /* Report 4: consumer controls; one independently held bit per usage. */
-    0x05, 0x0c, 0x09, 1, 0xa1, 1, 0x85, 4, 0x15, 0, 0x25, 1, 0x35, 0, 0x45, 1,
-    0x75, 1, 0x95, 8, 0x09, 0xcd, 0x09, 0xb5, 0x09, 0xb6, 0x09, 0xb7, 0x09,
-    0xe2, 0x09, 0xe9, 0x09, 0xea, 0x09, 0xb8, 0x81, 2, 0xc0};
+    0x7f, 0x75, 16, 0x95, 1, 0x81, 6, 0xc0, 0xc0,
+    /* Mouse feature report 5, Generic Device Controls / Battery Strength. */
+    0xa4, 0x85, 5, 0x05, 6, 0x09, 0x20, 0x15, 0, 0x25, 100, 0x35, 0, 0x45, 100,
+    0x75, 8, 0x95, 1, 0xb1, 2, 0xb4, 0xc0, NAPE_HID_KEY_REPORTS};
 static void complete(const struct device *dev) {
   ARG_UNUSED(dev);
   k_sem_give(&report_ready);
@@ -34,6 +34,16 @@ static void complete(const struct device *dev) {
 static int get(const struct device *dev, struct usb_setup_packet *s,
                int32_t *len, uint8_t **data) {
   ARG_UNUSED(dev);
+  if (s->wValue == 0x0305) {
+    static uint8_t battery[2] = {5};
+    int level = nape_battery_percent();
+    if (level < 0)
+      return -ENODATA;
+    battery[1] = level;
+    *data = battery;
+    *len = sizeof(battery);
+    return 0;
+  }
   if (s->wValue != 0x0303)
     return -ENOTSUP;
   *data = multipliers;

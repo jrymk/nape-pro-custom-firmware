@@ -1,0 +1,17 @@
+--- a/drivers/timer/cortex_m_systick.c
++++ b/drivers/timer/cortex_m_systick.c
+@@ -28,7 +28,14 @@
+  * masked.  Choosing a fraction of a tick is probably a good enough
+  * default, with an absolute minimum of 1k cyc.
+  */
++/* RTL87x2G clocks SysTick from 32 kHz, not the CPU clock. The generic
++ * 1024-cycle floor becomes 32 ms and prevents 1 ms input sampling. Keep a
++ * full tick of margin here, matching the existing periodic timer interval. */
++#if defined(CONFIG_SOC_SERIES_RTL87X2G) && defined(CONFIG_SYSTICK_USE_EXTERNAL_CLOCK)
++#define MIN_DELAY MAX(1U, (uint32_t)CYC_PER_TICK)
++#else
+ #define MIN_DELAY MAX(1024U, ((uint32_t)CYC_PER_TICK/16U))
++#endif
+ 
+ #define TICKLESS (IS_ENABLED(CONFIG_TICKLESS_KERNEL))
+ 

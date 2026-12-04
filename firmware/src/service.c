@@ -3,7 +3,7 @@
 #include <tinycrypt/sha256.h>
 #ifdef NAPE_MAIN
 #include "profile_config.h"
-void nape_config_reset_transfer(void);
+#include "runtime.h"
 #endif
 #ifdef CONFIG_REALTEK_PPT
 int radio_probe_request(const struct packet *p, struct packet *r);
@@ -214,6 +214,18 @@ static bool same_user(const uint8_t wanted[32]) {
   uint8_t actual[32];
   return hash_flash(USER_BASE, USER_LEN, actual) && !memcmp(actual, wanted, 32);
 }
+/* Quiesce only after validating a destructive command. The radio worker must
+ * release the controller before the first flash erase. */
+static bool quiesce_for_write(void) {
+#ifdef NAPE_MAIN
+  nape_runtime_pause();
+#endif
+#ifdef CONFIG_REALTEK_PPT
+  if (radio_probe_busy())
+    return false;
+#endif
+  return true;
+}
 static int adopt(const struct packet *p) {
   struct journal actual, expected;
   enum state s = state(&actual);
@@ -281,6 +293,8 @@ static int begin_restore(const struct packet *p, bool override) {
       return WRONG_DIGEST;
   } else if (memcmp(j.original, p->data, 32))
     return WRONG_DIGEST;
+  if (!quiesce_for_write())
+    return BAD_STATE;
   service_reset();
   tx.kind = RESTORE;
   tx.restore_override = override;
@@ -299,7 +313,8 @@ static int finish_restore(void) {
   if (tx.restore_override) {
     /* Only replace the journal after the entire incoming archive passes SHA.
      * Seal a RESTORING record before touching NVS, so a reboot never adopts or
-     * runs partially restored data. Power cuts can retry the explicit command. */
+     * runs partially restored data. Power cuts can retry the explicit command.
+     */
     if (!valid_journal(&j) || memcmp(j.original, digest, 32) ||
         (j.phase != 0xfc && j.phase != 0xf8)) {
       make_journal(&j, digest);
@@ -368,6 +383,8 @@ static int begin_update(const struct packet *p) {
                !same_user(tx.digest))
       return BAD_STATE;
   }
+  if (!quiesce_for_write())
+    return BAD_STATE;
   service_reset();
   tx.stock = stock;
   tx.size = p->offset;
@@ -452,14 +469,31 @@ static int check_update(void) {
   tx.kind = CHECKED;
   return OK;
 }
-static int command(const struct packet *p, struct packet *r) {
+static int command(const struct packet *p, struct packet *r, bool wireless) {
   struct journal j;
 #ifdef CONFIG_REALTEK_PPT
-  if (radio_probe_busy() && ((p->op >= ADOPT && p->op <= FW_ACTIVATE) ||
-                             p->op == RESTORE_BEGIN_OVERRIDE))
+  if (radio_probe_busy() && p->op != FW_BEGIN && p->op != RESTORE_BEGIN &&
+      p->op != RESTORE_BEGIN_OVERRIDE &&
+      (p->op >= ADOPT && p->op <= FW_ACTIVATE))
     return BAD_STATE;
 #endif
+#ifdef NAPE_MAIN
+  /* Firmware/backup commands use the same scratch union as the editor. Even
+   * its owner must explicitly finish/cancel a configuration transfer first. */
+  if (nape_config_transfer_active() && p->op != INFO &&
+      (p->op < 0x30 || p->op > 0x38))
+    return BAD_STATE;
+#endif
+  if (wireless && p->op != INFO && p->op != 0x30 &&
+      (p->op < 0x31 || p->op > 0x38 || tx.kind != IDLE))
+    return BAD_STATE;
   switch (p->op) {
+#ifdef CONFIG_BT_RTL87X2G
+  case 0x26:
+    if (tx.kind != IDLE && tx.kind != BACKUP)
+      return BAD_STATE;
+    return (p->len || p->offset) ? BAD_PACKET : OK;
+#endif
   case INFO:
     r->data[0] = state(&j);
     r->data[1] = boot_state;
@@ -508,10 +542,6 @@ static int command(const struct packet *p, struct packet *r) {
     return rc;
   }
   case FW_BEGIN:
-#ifdef CONFIG_REALTEK_PPT
-    if (radio_probe_busy())
-      return BAD_STATE;
-#endif
     return begin_update(p);
   case FW_DATA:
     return transfer_data(p, UPDATE);
@@ -530,12 +560,13 @@ static int command(const struct packet *p, struct packet *r) {
     return OK;
   default:
 #ifdef NAPE_MAIN
-    if (p->op >= 0x30 && p->op <= 0x38) {
+    if (p->op >= 0x30 && p->op <= 0x39) {
       if (p->op != 0x30 && tx.kind != IDLE && tx.kind != BACKUP)
         return BAD_STATE;
-      if (p->op == 0x32 || p->op == 0x36)
-        service_reset();
-      return nape_config_command(p, r);
+      int result = nape_config_command(p, r, wireless);
+      if (result == OK && (p->op == 0x32 || p->op == 0x36))
+        memset(&tx, 0, sizeof(tx));
+      return result;
     }
 #endif
 #ifdef CONFIG_REALTEK_PPT
@@ -551,7 +582,7 @@ static int command(const struct packet *p, struct packet *r) {
     return BAD_PACKET;
   }
 }
-void service_handle(const struct packet *p, struct packet *r) {
+void service_handle(const struct packet *p, struct packet *r, bool wireless) {
   memset(r, 0, sizeof(*r));
   memcpy(r, p, 12);
   if (memcmp(p->magic, "NP", 2) || p->version != 1 || !p->session ||
@@ -560,5 +591,5 @@ void service_handle(const struct packet *p, struct packet *r) {
   else if (!board_layout_ok())
     r->status = WRONG_LAYOUT;
   else
-    r->status = command(p, r);
+    r->status = command(p, r, wireless);
 }

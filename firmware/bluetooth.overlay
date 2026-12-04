@@ -1,0 +1,21 @@
+/ {
+    chosen {
+        zephyr,entropy = &trng;
+        zephyr,settings-partition = &ble_settings;
+    };
+};
+&trng { status = "okay"; };
+
+/* The adoption header, profile slots and history use custom sectors 0–6.
+ * Sector 10 is preserved. The stock backup still spans the entire region. */
+&userdata { reg = <0xf5000 0x7000>; };
+&flash {
+    partitions {
+        ble_settings: partition@fc000 { label = "ble-settings"; reg = <0xfc000 0x3000>; };
+    };
+};
+
+/* Move the RAM code boundary by 4 KiB for encrypted GATT buffers.
+ * Both regions retain the same combined span and remain below the ROM heap. */
+&ram_data { reg = <0x100c00 0x1a000>; };
+&ram_code { reg = <0x11ac00 0x19000>; };

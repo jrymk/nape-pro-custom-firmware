@@ -2661,3 +2661,58 @@ textarea {
   font-weight: 600;
   white-space: pre-wrap;
 }
+.connect-actions { display:flex; align-items:center; gap:6px; }
+.connect-actions button { padding:8px 12px; border-radius:6px; background:#e0e9f0; color:#263d50; font-weight:600; }
+.mobile-action-heading { display:none; }
+@media (max-width:820px), (pointer:coarse) and (max-height:600px) {
+  html { height:100%; }
+  body { zoom:1; width:100%; height:100dvh; display:grid; grid-template: auto minmax(0,1fr) auto / minmax(0,1fr); }
+  .topbar { grid-area:1/1; display:grid; grid-template-columns:1fr auto; height:auto; min-height:0; gap:4px 8px; padding:8px 12px; }
+  .topbar .brand { grid-area:1/1; align-self:center; font-size:18px; }
+  .connect-actions { grid-area:1/2; }
+  .connect-actions button { min-height:40px; }
+  .connection { grid-area:2/1; min-width:0; font-size:12px; }
+  .connection #connection-label, .connection .dot { display:inline-block; }
+  .sync-status { grid-area:2/2; text-align:right; }
+  .sync-status span { display:none; }
+  .topbar .toolbar { display:none; }
+  main { grid-area:2/1; display:block; height:100%; overflow:auto; overscroll-behavior:contain; padding:8px; scroll-padding:8px; }
+  .notice { margin:0 0 8px; height:auto; min-height:0; }
+  .sidebar { grid-area:3/1; flex-direction:row; border:0; border-top:1px solid #d1dae3; padding:4px 8px max(4px,env(safe-area-inset-bottom)); }
+  .sidebar button { flex:1; display:flex; align-items:center; justify-content:center; gap:8px; min-height:44px; font-size:15px; padding:4px 10px; }
+  .sidebar button span { margin:0; font-size:20px; }
+  .editor-grid { display:block; height:auto; }
+  .configuration, .configuration:has(.trackball.vertical), .action-pane, .device-view { width:100%; height:auto; max-height:none; min-width:0; overflow:visible; padding:12px; }
+  .editor-grid:not(.editing-action) .action-pane, .editor-grid.editing-action .configuration { display:none; }
+  .editor-grid .action-pane { flex-direction:column; gap:12px; }
+  .mobile-action-heading { display:flex; gap:12px; align-items:center; }
+  .mobile-action-heading button { min-height:42px; }
+  .profile-tabs, .configuration:has(.trackball.vertical) .profile-tabs { display:flex; flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px; }
+  .profile-item { flex:0 0 128px; min-height:44px; }
+  .profile-tab { touch-action:pan-x pan-y; }
+  .profile-rate { width:100%; }
+  .profile-name { max-width:none; }
+  .profile-more { min-width:32px; }
+  .layer-tabs-row { flex-wrap:wrap; }
+  #layers, .configuration:has(.trackball.vertical) #layers { width:100%; gap:3px; }
+  .layer-tab { flex:1; width:auto; min-width:0; height:40px; }
+  .layer-settings, .layer-settings:has(#custom-dpi-label:not([hidden])) { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+  .orientation-choices { flex-wrap:wrap; }
+  .led-row { flex-basis:100%; }
+  .configuration .device-area, .configuration:has(.trackball.vertical) .device-area { display:block; flex:none; width:100%; padding:4px 0; }
+  .trackball, .trackball.vertical { display:block; max-width:100%; height:auto; max-height:none; margin:auto; }
+  .action-list, .action-inspector { overflow:visible; height:auto; max-height:none; min-height:0; }
+  .action-list, .action-inspector, .binding-behavior { flex:none; }
+  .binding-behavior { margin-bottom:0; }
+  .category-tabs, .layer-target-options, .capture-row, .profile-details { flex-wrap:wrap; }
+  .action-pane button, .mouse-actions button { min-height:36px; }
+  .action-pane input, .action-pane select, .device-view input, .device-view select { max-width:100%; font-size:16px; }
+  .keyboard-map { overflow-x:auto; }
+  .keyboard-map svg { min-width:560px; }
+  .device-view .dialog-body, #device-tools, .device-view .setting-grid { display:grid; grid-template-columns:minmax(0,1fr); max-height:none; height:auto; overflow:visible; }
+  .device-view .setting-card, .maintenance-flow { min-width:0; }
+  .flow-step { padding:10px; }
+  dialog { max-width:calc(100vw - 24px); max-height:85dvh; overflow:auto; }
+  .mobile-files { display:flex; gap:8px; }
+}
+@media (min-width:821px) and (min-height:601px) { .mobile-files { display:none; } }

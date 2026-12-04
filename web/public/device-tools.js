@@ -312,27 +312,27 @@ export function mountDeviceTools(root, api) {
     let activated = false,
       transferError = null;
     try {
-      await maintenance.updateFirmware(c, firmware, progress, {
-        stock,
-        onActivation: () => {
-          activated = true;
-        },
-      });
-    } catch (e) {
-      if (!activated) {
-        watcher.stop();
-        throw e;
+      try {
+        await maintenance.updateFirmware(c, firmware, progress, {
+          stock,
+          onActivation: () => {
+            activated = true;
+          },
+        });
+      } catch (e) {
+        if (!activated) throw e;
+        transferError = e;
       }
-      transferError = e;
+      const booted = await waitBoot(stock, watcher);
+      if (stock) restoreOutcome = booted ? "success" : "unverified";
+      else installOutcome = booted ? "" : "unverified";
+      if (!booted && transferError)
+        result(
+          `Activation response interrupted: ${transferError.message}. Boot is unverified; reconnect and check the device.`,
+        );
+    } finally {
+      watcher.stop();
     }
-    const booted = await waitBoot(stock, watcher);
-    watcher.stop();
-    if (stock) restoreOutcome = booted ? "success" : "unverified";
-    else installOutcome = booted ? "" : "unverified";
-    if (!booted && transferError)
-      result(
-        `Activation response interrupted: ${transferError.message}. Boot is unverified; reconnect and check the device.`,
-      );
   }
   $("image").onchange = wrap(async () => {
     image = null;

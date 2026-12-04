@@ -1,5 +1,5 @@
-// Explicit NPCFG002 codec. Keep byte-compatible with profile_config.py.
-export const SIZE = 4896;
+// Explicit NPCFG003 codec. Keep byte-compatible with profile_config.py.
+export const SIZE = 4912;
 export const BUTTONS = ["01", "02", "03", "04", "M1", "M2", "Round"];
 export const MODES = ["Inherit", "Pointer", "Scroll", "None"];
 export const KINDS = [
@@ -130,7 +130,12 @@ export function defaults() {
     version: 2,
     selector: 6,
     initial_profile: 255,
-    transport: 0,
+    dim_layer_switch: false,
+    dim_led_permille: 160,
+    dim_led_seconds: 30,
+    layer_led_seconds: 3,
+    profile_led_seconds: 5,
+    idle_seconds: 5,
     bond: "00".repeat(12),
     debounce_ms: 4,
     profiles: colors.map((color, i) => ({
@@ -194,13 +199,19 @@ export function encode(c) {
     throw Error("Startup profile must be enabled; keep at least one profile.");
   const out = new Uint8Array(SIZE),
     v = new DataView(out.buffer);
-  out.set(encoder.encode("NPCFG002"));
+  out.set(encoder.encode("NPCFG003"));
   out[8] = integer(c.selector, 0, 6, "Selector");
   out[9] =
     c.initial_profile === 255
       ? 255
       : integer(c.initial_profile, 0, 7, "Initial profile");
-  out[11] = integer(c.transport, 0, 2, "Transport");
+  const layer = integer(c.layer_led_seconds ?? 3, 1, 255, "Layer LED seconds");
+  const profile = integer(c.profile_led_seconds ?? 5, 1, 255, "Profile LED seconds");
+  const idle = integer(c.idle_seconds ?? 5, 0, 310, "Idle seconds");
+  if (idle % 5) throw Error("Idle time must be a multiple of five seconds.");
+  out[10] = layer === 3 ? 0 : layer;
+  out[27] = profile === 5 ? 0 : profile;
+  out[11] = (idle === 0 ? 63 : idle === 5 ? 0 : idle / 5) << 2;
   const bond = fromHex(c.bond);
   if (bond.length !== 12)
     throw Error("Receiver pairing must contain 12 bytes.");
@@ -212,7 +223,11 @@ export function encode(c) {
       (key, i) => (out[28 + i] = integer(c.led_correction[key], 0, 100, key)),
     );
   }
-  let pos = 32;
+  if (typeof (c.dim_layer_switch ?? false) !== "boolean") throw Error("Invalid layer brightness option");
+  out[36] = Number(c.dim_layer_switch ?? false);
+  v.setUint16(32, integer(c.dim_led_permille ?? 160, 0, 1000, "Dim brightness"), true);
+  v.setUint16(34, integer(c.dim_led_seconds ?? 30, 0, 3600, "Dim timeout"), true);
+  let pos = 48;
   c.profiles.forEach((p, pi) => {
     if (
       typeof p.name !== "string" ||
@@ -316,14 +331,19 @@ export function encode(c) {
   return out;
 }
 export function decode(bytes) {
-  if (bytes.length !== SIZE || decoder.decode(bytes.slice(0, 8)) !== "NPCFG002")
+  if (bytes.length !== SIZE || decoder.decode(bytes.slice(0, 8)) !== "NPCFG003")
     throw Error("Unsupported profile configuration.");
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
     c = defaults();
   Object.assign(c, {
+    dim_layer_switch: !!bytes[36],
+    dim_led_permille: v.getUint16(32, true),
+    dim_led_seconds: v.getUint16(34, true),
     selector: bytes[8],
     initial_profile: bytes[9],
-    transport: bytes[11],
+    layer_led_seconds: bytes[10] || 3,
+    profile_led_seconds: bytes[27] || 5,
+    idle_seconds: (bytes[11] >> 2) === 63 ? 0 : ((bytes[11] >> 2) || 1) * 5,
     bond: hex(bytes.slice(12, 24)),
     debounce_ms: v.getUint16(24, true),
   });
@@ -334,7 +354,7 @@ export function decode(bytes) {
         bytes[[26, 28, 29, 30, 31][i]],
       ]),
     );
-  let pos = 32;
+  let pos = 48;
   c.profiles.forEach((p) => {
     const name = bytes.slice(pos, pos + 24),
       end = name.indexOf(0);

@@ -262,6 +262,10 @@ export class StockHID {
     this.seq = 0;
     this.pending = null;
     this.receive = this.receive.bind(this);
+    this.disconnected = (event) => {
+      if (event.device === this.device)
+        this.cancelPending(Error("Stock updater disconnected."));
+    };
   }
   static matches(d) {
     return (
@@ -282,9 +286,19 @@ export class StockHID {
   async open() {
     if (!this.device.opened) await this.device.open();
     this.device.addEventListener("inputreport", this.receive);
+    navigator.hid.addEventListener("disconnect", this.disconnected);
+  }
+  cancelPending(error) {
+    const pending = this.pending;
+    if (!pending) return;
+    this.pending = null;
+    clearTimeout(pending.timer);
+    pending.reject(error);
   }
   async close() {
+    this.cancelPending(Error("Stock updater connection closed."));
     this.device.removeEventListener("inputreport", this.receive);
+    navigator.hid.removeEventListener("disconnect", this.disconnected);
     if (this.device.opened) await this.device.close();
   }
   receive(event) {
@@ -322,6 +336,7 @@ export class StockHID {
     p.resolve(body.slice(4));
   }
   async command(op, data = new Uint8Array(), reply = true) {
+    if (!this.device.opened) throw Error("Stock updater is not connected.");
     if (this.pending) throw Error("Stock transfer already active.");
     this.seq = (this.seq % 255) + 1;
     const body = Uint8Array.of(op, ...data),
@@ -351,13 +366,12 @@ export class StockHID {
           reject(Error("Stock updater timed out."));
         }, 12000),
       };
-      this.device.sendReport(0xb2, frame).catch((e) => {
-        if (this.pending) {
-          clearTimeout(this.pending.timer);
-          this.pending = null;
-          reject(e);
-        }
-      });
+      const pending = this.pending;
+      Promise.resolve()
+        .then(() => this.device.sendReport(0xb2, frame))
+        .catch((e) => {
+          if (this.pending === pending) this.cancelPending(e);
+        });
     });
   }
   async identify() {

@@ -11,19 +11,30 @@ sequence; reconnect clears stale relative reports and begins neutral. This is
 an initial stock-compatible mouse link, not the full stock RF power/hop policy.
 The USB maintenance path remains available while radio output is active.
 
-service.c serializes maintenance transfers on main. Before updates/restores or
-configuration saves, runtime pauses and releases outputs. config_store refuses
-a save if radio shutdown did not complete. Protected/stock NVS is never written
-by the input engine. Recovery rejects profile editing and skips the input thread.
+service.c serializes maintenance transfers on main. Validated updates/restores
+and USB configuration saves pause runtime and release outputs before writing.
+Wireless configuration keeps its transport alive and swaps the active config
+under input_lock. A USB save is refused if radio shutdown did not complete.
+Protected/stock NVS is never written by the input engine. Recovery rejects
+profile editing and skips the input thread.
+
+config_editor.h owns the shared staging buffer by transport, BLE connection
+generation and protocol session. INFO/status can inspect another session but
+cannot extend its lease. An incomplete configuration upload expires after 15 s
+or its BLE connection disappears; cancellation reloads saved settings and resumes
+input. An applied RAM preview remains active until replaced, discarded or reset.
+The transaction-active flag is atomic for radio/input readers; staging metadata
+belongs exclusively to the maintenance worker. Firmware/restore transfers use
+their separate service transaction state and are USB-only.
 
 The service scratch union is deliberately shared: restoration requires 44 KiB;
-config upload needs 4896 wire bytes plus a decoded config. They cannot run
+config upload needs 4912 wire bytes plus a decoded config. They cannot run
 concurrently. The input thread owns a separate immutable active config copy.
 Slot headers (NPCOM001) contain generation, size, data CRC and header CRC;
 the eight-byte seal is programmed last. Slots never overlap the NPSTOR01
 ownership header. Load validates both slots and uses the newest valid generation.
 
-Public profile format NPCFG002 uses explicit little-endian fields, not compiler
+Public profile format NPCFG003 uses explicit little-endian fields, not compiler
 struct layouts. Unsupported modes are rejected. Incompatible custom slots load current defaults without modifying the ownership
 header or stock backup/restore data. There is no legacy settings migration. Button
 outputs are opaque IDs; mouse 1..8, keyboard bit15 + modifier bits7..14 + usage0..6.
@@ -33,6 +44,12 @@ swipe/dial processors should emit actions through the existing ownership path,
 not write USB/radio packets directly. Avoid blocking callbacks or dynamic memory
 in the input processing path.
 
+Runtime pause, configuration replacement and preview bookkeeping hold input_lock
+through the full transition. The input worker cannot restart the radio between
+clearing reports and stopping it. Host ProfileClient serializes complete config
+transactions, not just individual packets. AutoSave generations prevent an old
+transport's completion from marking a new connection's edits applied or saved.
+
 Recovery GPIO check executes first in main, before storage/profile loading,
 sensor or PHY initialization. Zephyr core/device startup necessarily precedes
 main. Recovery is replaceable application code, not a protected boot partition.
@@ -41,4 +58,49 @@ RAM preview (0x36 begin / 0x33 chunks / 0x37 CRC-checked apply) uses the same
 staging buffer without erasing or programming flash. 0x38 reloads saved settings.
 The input thread continues until the atomic apply, which releases held outputs
 and suppresses physical buttons until release. Status byte 42 is configuration
-version 2, byte 43 indicates a RAM preview. The radio owns separate buffers.
+version 3, byte 43 indicates a RAM preview. The radio owns separate buffers.
+
+Combined build (--combined)
+--------------------------
+radio_mode.c selects one controller owner per boot. BLE/PPT entry points are
+renamed locally; input dispatch follows the selected backend. A stable 200 ms
+selector change restarts the app to switch controller families. Configuration
+transfers defer that restart. Settings and bonds persist. RAM uses 120 KiB data
+and 84 KiB code within the original total span.
+
+Link-KM config uses ff60/0061 raw HID, 32-byte reports. Observed MD1R downlink is
+50 0e 00 + report; stock Nape function 0x1239b8 confirms uplink 51 8d 00 + report.
+Report header: 7e NP 01, LE16 tag, fragment index, count=3, then 24 payload bytes.
+Three reports carry an existing 64-byte NP packet. Host serializes requests,
+paces fragments 20 ms apart and retries after 700 ms. Firmware replays duplicate
+complete requests without applying twice. Main service serializes transports;
+wireless clients cannot flash firmware or read/restore stock storage.
+
+2.4G rests with 100 ms keepalives after input idle and LED darkness. After 60 s,
+periodic radio and main housekeeping park until input wakes them, except pending
+ADC completion. Reconnect retains queued wake input. Config traffic holds the
+link awake for 15 s. A fully parked trackball needs movement/click before receiver
+configuration. Current and wake behavior still need physical bench validation.
+
+Battery sampling is maintenance-owned and asynchronous. A pending sample blocks
+low-power entry for at most the conversion deadline plus scheduling delay. After
+100 ms without completion, the SDK ADC extension stops the one-shot conversion
+and completes its context before the caller releases the power reference.
+
+Battery indications (development build)
+--------------------------------------
+Below or at 15% estimated charge, two 100 ms red flashes warn at most once a
+minute while awake, after foreground profile feedback. The low state clears at
+20% to avoid flicker near the threshold. Unknown readings never warn. No timer
+wakes a sleeping device just to show a battery warning.
+
+While external power and the active-low PB22 charge signal are both present,
+green holds for 0.5 seconds, fades over 2 seconds, and stays dark for 1.5 seconds.
+Profile/selector and Bluetooth pairing feedback take priority. The animation
+uses configured full brightness, including zero. Unplugging or charge completion
+restores normal profile LED behavior. PA10 senses external power; PB22 is a
+status input. No charger-enable output has been verified in this board mapping.
+
+Host policy test: compile firmware/tests/battery_feedback_test.c with a C11
+compiler and -I firmware/include, then run it. Hardware charge polarity, visual
+fade and low-voltage behavior still require bench validation on this build.
