@@ -135,7 +135,7 @@ static void release(struct nape_input *e, unsigned b) {
     if (held.binding.kind >= NAPE_LAYER_RELEASE_DPI && !held.used)
       setting(e, NAPE_SET_DPI + held.binding.kind - NAPE_LAYER_RELEASE_DPI,
               held.binding.value);
-    emit(e, NAPE_CONTEXT_CHANGED, 0, 0, 0);
+    emit(e, NAPE_LAYER_CHANGED, 0, 0, 0);
   }
   if (held.binding.kind >= NAPE_HOLD_DPI && held.binding.kind <= NAPE_HOLD_LED)
     emit(e, NAPE_CONTEXT_CHANGED, 0, 0, 0);
@@ -160,10 +160,19 @@ static void clear_held(struct nape_input *e) {
 }
 void nape_input_cancel(struct nape_input *e) {
   bool selecting = e->selecting;
+  bool had_layer = e->toggled != 0;
+  for (unsigned l = 1; l < NAPE_LAYERS && !had_layer; ++l)
+    had_layer = e->layer_refs[l] != 0;
+  bool had_setting = e->override_led || e->override_dpi || e->override_motion ||
+                     temporary(e, NAPE_HOLD_DPI) ||
+                     temporary(e, NAPE_HOLD_MOTION) ||
+                     temporary(e, NAPE_HOLD_LED);
   clear_held(e);
+  /* A transport reconnect alone should not restart the LED timeout. */
+  if (had_layer || had_setting)
+    emit(e, had_layer ? NAPE_LAYER_CHANGED : NAPE_CONTEXT_CHANGED, 0, 0, 0);
   if (selecting)
     emit(e, NAPE_PROFILE_PREVIEW, e->profile, 0, 0);
-  emit(e, NAPE_CONTEXT_CHANGED, 0, 0, 0);
 }
 bool nape_input_select_profile(struct nape_input *e, uint8_t profile) {
   if (profile >= NAPE_PROFILES || e->config->profile[profile].disabled)
@@ -203,7 +212,7 @@ void nape_input_button(struct nape_input *e, uint8_t b, bool down,
       e->preview = e->profile;
     } else {
       --e->layer_refs[NAPE_LAYERS - 1];
-      emit(e, NAPE_CONTEXT_CHANGED, 0, 0, 0);
+      emit(e, NAPE_LAYER_CHANGED, 0, 0, 0);
       if (e->selecting) {
         uint8_t selected = e->preview;
         e->selecting = false;
@@ -237,7 +246,7 @@ void nape_input_button(struct nape_input *e, uint8_t b, bool down,
     tap(e, binding.output);
   if (layer_hold(binding.kind)) {
     ++e->layer_refs[binding.layer];
-    emit(e, NAPE_CONTEXT_CHANGED, 0, 0, 0);
+    emit(e, NAPE_LAYER_CHANGED, 0, 0, 0);
   }
   switch (binding.kind) {
   case NAPE_HOLD_DPI:
@@ -252,7 +261,8 @@ void nape_input_button(struct nape_input *e, uint8_t b, bool down,
     break;
   case NAPE_LAYER_TOGGLE:
     e->toggled ^= 1u << binding.layer;
-    break;
+    emit(e, NAPE_LAYER_CHANGED, 0, 0, 0);
+    return;
   default:
     return;
   }
@@ -392,17 +402,20 @@ void nape_input_motion(struct nape_input *e, int32_t x, int32_t y) {
   emit(e, NAPE_MOTION, settings.mode, x, y);
 }
 
-void nape_input_color(const struct nape_input *e, uint8_t rgb[3]) {
+bool nape_input_color(const struct nape_input *e, uint8_t rgb[3]) {
   const struct nape_profile *p =
       &e->config->profile[e->selecting ? e->preview : e->profile];
   memcpy(rgb, p->rgb, 3);
-  if (e->selecting || ((e->physical & ~e->suppressed) &
-                       (1u << e->config->selector_button)))
-    return;
+  if (e->selecting ||
+      ((e->physical & ~e->suppressed) & (1u << e->config->selector_button)))
+    return false;
+  bool layer_color = false;
   for (unsigned l = 0; l < NAPE_LAYERS; ++l)
     if ((!l || e->layer_refs[l] || (e->toggled & (1u << l))) &&
-        p->layer[l].led_override)
+        p->layer[l].led_override) {
       memcpy(rgb, p->layer[l].rgb, 3);
+      layer_color = true;
+    }
   if (e->override_led)
     memcpy(rgb, e->led_rgb, 3);
   const struct nape_binding *held = temporary(e, NAPE_HOLD_LED);
@@ -411,6 +424,7 @@ void nape_input_color(const struct nape_input *e, uint8_t rgb[3]) {
     rgb[1] = held->value >> 8;
     rgb[2] = held->value;
   }
+  return layer_color || e->override_led || held != NULL;
 }
 uint16_t nape_input_scroll_counts(const struct nape_input *e) {
   const struct nape_profile *p = &e->config->profile[e->profile];

@@ -9,7 +9,7 @@
     </title>
     <meta
       name="description"
-      content="Configure Keychron Nape Pro custom firmware in your browser: profiles, layers, button mappings, DPI, orientation and LED colors. Flash firmware, back up stock user data and adopt custom storage over USB with WebHID."
+      content="Configure Keychron Nape Pro custom firmware over USB or Bluetooth: profiles, layers, button mappings, DPI, orientation and LED colors. Flash firmware, back up stock user data and adopt custom storage over USB with WebHID."
     />
     <meta property="og:type" content="website" />
     <link rel="canonical" href="https://nape-pro.jerrymk.com/" />
@@ -32,8 +32,8 @@
         "url": "https://nape-pro.jerrymk.com/",
         "description": "A WebHID configurator and USB firmware utility for jerrymk’s custom firmware on the Keychron Nape Pro trackball. Configure profiles, layers, buttons, DPI, orientation and LED correction; flash firmware and back up or restore stock user data.",
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "Windows, macOS, Linux",
-        "browserRequirements": "Desktop Chrome or Edge with WebHID; HTTPS or localhost; USB data connection",
+        "operatingSystem": "Windows, macOS, Linux, Android",
+        "browserRequirements": "Web Bluetooth for wireless editing or WebHID for USB; HTTPS or localhost",
         "isAccessibleForFree": true,
         "isBasedOn": "https://github.com/jrymk/nape-pro-custom-firmware"
       }
@@ -43,7 +43,11 @@
   </head>
   <body>
     <header class="topbar">
-      <button id="connect">Connect</button>
+      <div class="connect-actions" aria-label="Connect to trackball">
+        <button id="connect" aria-label="Connect via USB">USB</button>
+        <button id="connect-receiver" aria-label="Connect via 2.4G receiver">2.4G</button>
+        <button id="connect-bluetooth" aria-label="Connect via Bluetooth">Bluetooth</button>
+      </div>
       <span class="brand">Nape Studio</span>
       <div class="connection">
         <span id="connection-dot" class="dot"></span
@@ -61,7 +65,7 @@
         max="1"
         value="0"
         hidden
-        aria-label="USB transfer progress"
+        aria-label="Transfer progress"
       ></progress>
     </header>
     <aside class="sidebar" aria-label="Main navigation">
@@ -524,6 +528,7 @@
           class="action-pane pane"
           aria-label="Action library and settings"
         >
+          <div class="mobile-action-heading"><button id="back-map">← Map</button><strong id="mobile-action-title"></strong></div>
           <div id="binding-behavior" class="binding-behavior"></div>
           <label class="search"
             ><span aria-hidden="true">⌕</span
@@ -572,24 +577,35 @@
           >
         </div>
         <div class="dialog-body">
+          <p id="usb-maintenance-note" hidden>Connect via USB to install firmware or back up and restore stock data.</p>
+          <div class="mobile-files"><button id="mobile-import">Import profiles</button><button id="mobile-export">Export profiles</button></div>
           <div id="device-tools"></div>
           <p class="muted">
             Settings apply after 200 ms without edits and save to flash after
             1.5 seconds without edits.
           </p>
           <div class="setting-grid">
-            <label
-              >Transport<select id="transport">
-                <option value="0">Auto · physical switch</option>
-                <option value="1">Wired only</option>
-                <option value="2">2.4 GHz only</option>
-              </select></label
-            ><label>Startup profile<select id="initial-profile"></select></label
+            <label>Startup profile<select id="initial-profile"></select></label
             ><label
               >Debounce (ms)<input id="debounce" type="number" min="1" max="30"
             /></label>
           </div>
 
+          <div class="setting-card" id="battery-settings" hidden>
+            <strong>On battery</strong>
+            <div class="setting-grid">
+              <label>Layer LED (seconds)<input id="layer-led-seconds" type="number" min="1" max="255"></label>
+              <label>Profile LED (seconds)<input id="profile-led-seconds" type="number" min="1" max="255"></label>
+              <label><input id="dim-layer-switch" type="checkbox">Use dim brightness for layer switches</label>
+              <label>Dim indicator brightness (%)<input id="dim-led-brightness" type="number" min="0" max="100" step="0.1"></label>
+              <label>Dim indicator after activity (seconds)<input id="dim-led-seconds" type="number" min="0" max="3600"></label>
+              <label>Wireless idle after<select id="idle-seconds">
+                <option value="0">Never</option><option value="5">5 s</option><option value="15">15 s</option><option value="30">30 s</option>
+                <option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option>
+              </select></label>
+            </div>
+            <small>After the bright indication, the dim indicator stays on until this long after the last movement, click or scroll. Set dim brightness or duration to 0 to disable it. 255 keeps the bright indication on.</small>
+          </div>
           <div class="setting-card">
             <strong>Receiver pairing</strong>
             <p id="bond-status">No receiver bond configured.</p>
@@ -624,7 +640,7 @@
                   step="0.1"
               /></label>
               <label
-                >Brightness (%)<input
+                >Full indicator brightness (%)<input
                   id="led-brightness"
                   type="number"
                   min="0"
@@ -642,7 +658,7 @@
             </div>
             <small
               >Gamma 2.2 by default. Reduce the stronger channels to balance
-              white. Calibration applies to profile/layer/action colors;
+              white. Calibration applies to profile/layer/action colors and Bluetooth feedback;
               recovery and protected indicators remain visible.</small
             >
           </div>

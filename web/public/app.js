@@ -1,3 +1,5 @@
+import { NapeReceiver } from "./receiver.js";
+import { NapeBluetooth } from "./bluetooth.js";
 import { StockHID } from "./maintenance.js";
 import { mountDeviceTools } from "./device-tools.js";
 import { installProfileDrag } from "./profile-drag.js";
@@ -259,7 +261,7 @@ ACTIONS.push(
   ].map(([action, name]) => ({
     id: action,
     name,
-    desc: "USB consumer control · wired only",
+    desc: "Media control · USB or Bluetooth",
     icon: "♫",
     category: "Keyboard",
     binding: { ...blankBinding(2), action },
@@ -278,7 +280,7 @@ ACTIONS.push(
   ].map(([action, name]) => ({
     id: action,
     name,
-    desc: "Keyboard key · wired only",
+    desc: "Keyboard key · USB or Bluetooth",
     icon: "⌨",
     category: "Keyboard",
     binding: { ...blankBinding(2), action },
@@ -593,12 +595,24 @@ function renderFooter() {
           ? "Manage firmware and stock data in Device"
           : "Connect your trackball";
   $("connect").disabled = busy || autoSave.busy;
-  $("connect").textContent = client || stockClient ? "Reconnect" : "Connect";
+  $("connect").textContent = "USB";
+  $("connect").disabled ||= !NapeHID.supported();
+  $("connect-receiver").disabled =
+    busy || autoSave.busy || !NapeReceiver.supported();
+  $("connect-bluetooth").disabled =
+    busy || autoSave.busy || !NapeBluetooth.supported();
+  $("usb-maintenance-note").hidden = !(
+    client instanceof NapeBluetooth || client instanceof NapeReceiver
+  );
+  $("device-tools").hidden =
+    client instanceof NapeBluetooth || client instanceof NapeReceiver;
   $("connect").hidden = false;
-  $("import").disabled = !checkReady() || busy;
+  $("import").disabled = $("mobile-import").disabled = !checkReady() || busy;
   $("editor-view").inert = !checkReady() || busy;
   for (const id of [
-    "transport",
+    "layer-led-seconds",
+    "profile-led-seconds",
+    "idle-seconds",
     "initial-profile",
     "debounce",
     "import-bond",
@@ -607,8 +621,12 @@ function renderFooter() {
     "led-green",
     "led-blue",
     "led-brightness",
+    "dim-layer-switch",
+    "dim-led-brightness",
+    "dim-led-seconds",
   ])
     $(id).disabled = !checkReady() || busy;
+  $("battery-settings").hidden = !live?.power;
   $("disconnect").disabled = busy || autoSave.busy || !(client || stockClient);
   $("resume").disabled = busy || autoSave.busy || !checkReady();
   $("refresh-status").disabled = busy || autoSave.busy || !client;
@@ -1209,7 +1227,7 @@ function renderInspector() {
       el(
         "p",
         "action-help",
-        "Wheel directions resolve independently through active layers. Holding Round still selects profiles. Keyboard taps require wired USB. Remapping requires updated firmware.",
+        "Wheel directions resolve independently through active layers. Holding Round still selects profiles. Keyboard taps work over USB and Bluetooth. Remapping requires updated firmware.",
       ),
     );
     return;
@@ -1387,7 +1405,7 @@ function renderInspector() {
   const tips = {
     0: "On the base layer, a transparent button has no lower action to use.",
     1: "Unlike transparent, this prevents a lower layer’s action from firing.",
-    2: "The output is held until this physical button is released. Keyboard shortcuts work over wired USB only; named symbols use US keyboard usages.",
+    2: "The output is held until this physical button is released. Keyboard shortcuts work over USB and Bluetooth; named symbols use US keyboard usages.",
     3: "The layer remains active while held. Buttons already down keep their original actions.",
     4: "There is no tap timeout. Another resolved action, ring use, or layer-specific ball function consumes the release action. Inherited pointer jitter does not.",
     5: "Runtime overrides last until Reset overrides, profile change, transport reconnect or reboot. They do not write flash.",
@@ -1498,11 +1516,15 @@ function renderStatus() {
     return;
   }
   $("device-status").textContent =
-    `Storage: ${deviceInfo?.state || "unknown"}\n${live ? `Firmware: ${firmwareVersion(live.firmware)}\nMode: ${live.recovery ? "USB recovery" : live.running ? "Running" : "Input paused"}\nProfile: ${live.profile + 1} · ${live.dpi} DPI\nSensor: 0x${live.sensor.toString(16)} · errors: ${live.errors}\nRadio: ${live.radio ? "connected" : "inactive"}` : "Input status unavailable."}`;
+    `Storage: ${deviceInfo?.state || "unknown"}\n${live ? `Firmware: ${firmwareVersion(live.firmware)}\nMode: ${live.recovery ? "USB recovery" : live.running ? "Running" : "Input paused"}\nProfile: ${live.profile + 1} · ${live.dpi} DPI\nSensor: 0x${live.sensor.toString(16)} · errors: ${live.errors}\nRadio: ${live.radio ? "selected" : "inactive"}${live.power ? `\nBattery: ${live.power.percent == null ? "measuring" : live.power.percent + "%"} · ${live.power.source}` : ""}` : "Input status unavailable."}`;
 }
 async function readDevice() {
-  const read = await client.read(transfer);
-  live = await client.status();
+  const session = client;
+  const read = await session.read(transfer);
+  const status = await session.status();
+  if (client !== session)
+    throw Error("Device disconnected while reading settings.");
+  live = status;
   const bond = read.bond;
   if (dirty && loadedBond !== bond)
     throw Error(
@@ -1518,7 +1540,7 @@ async function readDevice() {
   notice("Connected. Changes apply and save automatically.", "success");
   autoSave.start();
 }
-async function connect(device) {
+async function connect(device, Transport = NapeHID) {
   autoSave.stop();
   await operation(async () => {
     deviceProfiles = savedProfiles = null;
@@ -1526,7 +1548,7 @@ async function connect(device) {
     if (stockClient) await stockClient.close();
     stockClient = null;
     lastDevice = device;
-    const session = new NapeHID(device, {
+    const session = new Transport(device, {
       onDisconnect: () => {
         if (client !== session) return;
         autoSave.stop();
@@ -1536,7 +1558,9 @@ async function connect(device) {
         renderFooter();
         renderStatus();
         notice(
-          "Waiting for the trackball to reconnect. Unsaved changes are retained.",
+          Transport === NapeBluetooth
+            ? "Bluetooth disconnected. Tap Bluetooth to reconnect. Unsaved changes are retained."
+            : "Waiting for the trackball to reconnect. Unsaved changes are retained.",
         );
       },
     });
@@ -1566,9 +1590,18 @@ async function connect(device) {
         );
       } else if (!currentFirmware(live)) {
         connectionLabel("Firmware update required", "problem");
-        notice("Update to the latest compatible custom firmware before editing settings.");
+        notice(
+          "Update to the latest compatible custom firmware before editing settings.",
+        );
       } else {
-        connectionLabel("Connected via USB", "connected");
+        connectionLabel(
+          Transport === NapeBluetooth
+            ? "Bluetooth"
+            : Transport === NapeReceiver
+              ? "2.4G receiver"
+              : "USB",
+          "connected",
+        );
         await readDevice();
       }
     } catch (e) {
@@ -1657,12 +1690,21 @@ function renderSettings() {
     red: 100,
     green: 100,
     blue: 100,
-    brightness: 100,
+    brightness: 80,
   };
   for (const key of ["gamma", "red", "green", "blue", "brightness"])
     $("led-" + key).value =
       key === "gamma" ? correction[key] / 10 : correction[key];
-  $("transport").value = config.transport;
+  $("dim-layer-switch").checked = config.dim_layer_switch;
+  $("dim-led-brightness").value = config.dim_led_permille / 10;
+  $("dim-led-seconds").value = config.dim_led_seconds;
+  $("layer-led-seconds").value = config.layer_led_seconds;
+  $("profile-led-seconds").value = config.profile_led_seconds;
+  const idle = $("idle-seconds");
+  if (![...idle.options].some((o) => Number(o.value) === config.idle_seconds)) {
+    idle.add(new Option(config.idle_seconds + " s", config.idle_seconds));
+  }
+  idle.value = config.idle_seconds;
   $("debounce").value = config.debounce_ms;
   const lastUsed = el("option", "", "Last used");
   lastUsed.value = 255;
@@ -1768,6 +1810,7 @@ map.onclick = (e) => {
   $("search").value = "";
   actionPage = 0;
   renderSelection();
+  if (mobileLayout.matches) showMobileActions(true);
 };
 map.onkeydown = (e) => {
   if (
@@ -1782,6 +1825,31 @@ $("search").oninput = () => {
   search = $("search").value;
   actionPage = 0;
   renderActions();
+};
+$("connect-receiver").onclick = async () => {
+  if (busy || autoSave.busy || connecting) return;
+  connecting = true;
+  try {
+    autoConnectPaused = true;
+    await connect(await NapeReceiver.choose(), NapeReceiver);
+  } catch (e) {
+    if (e.name !== "NotFoundError") showError(e);
+  } finally {
+    connecting = false;
+  }
+};
+$("connect-bluetooth").onclick = async () => {
+  if (busy || autoSave.busy || connecting) return;
+  connecting = true;
+  try {
+    const device = await NapeBluetooth.choose();
+    autoConnectPaused = true;
+    await connect(device, NapeBluetooth);
+  } catch (e) {
+    if (e.name !== "NotFoundError") showError(e);
+  } finally {
+    connecting = false;
+  }
 };
 $("connect").onclick = async () => {
   if (busy || autoSave.busy || connecting) return;
@@ -1870,7 +1938,25 @@ $("json-file").onchange = async (e) => {
     showError(e);
   }
 };
+const mobileLayout = matchMedia(
+  "(max-width: 820px), (pointer: coarse) and (max-height: 600px)",
+);
+function showMobileActions(active) {
+  $("editor-view").classList.toggle("editing-action", active);
+  $("mobile-action-title").textContent = CONTROL_NAMES[button];
+  document.querySelector("main").scrollTop = 0;
+  if (active) $("back-map").focus({ preventScroll: true });
+}
+$("mobile-import").onclick = () => $("import").click();
+$("mobile-export").onclick = () => $("export").click();
+$("back-map").onclick = () => {
+  showMobileActions(false);
+  map
+    .querySelector(`[data-control="${button}"]`)
+    ?.focus({ preventScroll: true });
+};
 function showView(device) {
+  showMobileActions(false);
   $("editor-view").hidden = device;
   $("device-view").hidden = !device;
   for (const [id, on] of [
@@ -1894,7 +1980,10 @@ $("actions-next").onclick = () => {
   renderActions();
 };
 for (const [id, key, min, max] of [
-  ["transport", "transport", 0, 2],
+  ["dim-led-seconds", "dim_led_seconds", 0, 3600],
+  ["layer-led-seconds", "layer_led_seconds", 1, 255],
+  ["profile-led-seconds", "profile_led_seconds", 1, 255],
+  ["idle-seconds", "idle_seconds", 0, 310],
   ["initial-profile", "initial_profile", 0, 7],
   ["debounce", "debounce_ms", 1, 30],
 ])
@@ -1911,6 +2000,19 @@ for (const [id, key, min, max] of [
     config[key] = value;
     setDirty();
   };
+$("dim-layer-switch").onchange = () => {
+  config.dim_layer_switch = $("dim-layer-switch").checked;
+  setDirty();
+};
+$("dim-led-brightness").onchange = () => {
+  const value = Number($("dim-led-brightness").value) * 10;
+  if (!Number.isFinite(value) || value < 0 || value > 1000) {
+    showError(Error("Dim brightness must be 0-100%."));
+    return;
+  }
+  config.dim_led_permille = Math.round(value);
+  setDirty();
+};
 $("import-bond").onclick = () => $("bond-file").click();
 $("bond-file").onchange = async (e) => {
   const f = e.target.files[0];
@@ -2064,6 +2166,7 @@ async function syncConfiguration(persist) {
           profile: current?.profile ?? 255,
         },
   );
+  const status = await session.status();
   if (client !== session)
     throw Error("Device disconnected before saving completed.");
   if (persist) {
@@ -2071,9 +2174,10 @@ async function syncConfiguration(persist) {
     loadedBond = snapshot.bond;
   }
   deviceProfiles = refs;
-  live = await session.status();
+  live = status;
   renderLiveTabs();
 }
+let nextBluetoothPoll = 0;
 const autoSave = new AutoSave({
   apply: () => syncConfiguration(false),
   save: () => syncConfiguration(true),
@@ -2094,6 +2198,10 @@ setInterval(async () => {
     document.hidden
   )
     return;
+  if (client instanceof NapeBluetooth || client instanceof NapeReceiver) {
+    if (Date.now() < nextBluetoothPoll) return;
+    nextBluetoothPoll = Date.now() + 1000;
+  }
   const session = client;
   statusPolling = true;
   try {
@@ -2107,6 +2215,7 @@ setInterval(async () => {
       live = null;
       autoSave.stop();
       await session.close().catch(() => {});
+      if (client !== session) return;
       client = null;
       deviceInfo = null;
       connectionLabel("Reconnecting…");
@@ -2123,15 +2232,21 @@ if (NapeHID.supported()) {
   setInterval(autoConnect, 2000);
   autoConnect();
 }
-if (!NapeHID.supported())
+if (!NapeHID.supported() && NapeBluetooth.supported())
   notice(
-    "Open this page in desktop Chrome or Edge at localhost or over HTTPS to connect your trackball.",
+    "Select Bluetooth to connect to the trackball on this phone’s host slot.",
+  );
+else if (!NapeHID.supported())
+  notice(
+    "Use Chrome on Android for Bluetooth, or desktop Chrome or Edge for USB or Bluetooth. Open the editor over HTTPS.",
   );
 // Preserve the full workspace at small window sizes without hiding controls.
 function fitWorkspace() {
   document.documentElement.style.setProperty(
     "--ui-scale",
-    Math.min(1, window.innerWidth / 1250, window.innerHeight / 900),
+    mobileLayout.matches
+      ? 1
+      : Math.min(1, window.innerWidth / 1250, window.innerHeight / 900),
   );
 }
 window.addEventListener("resize", fitWorkspace);
@@ -2147,7 +2262,7 @@ for (const key of ["gamma", "red", "green", "blue", "brightness"]) {
           red: 100,
           green: 100,
           blue: 100,
-          brightness: 100,
+          brightness: 80,
         }),
         [key]:
           key === "gamma"
@@ -2163,7 +2278,14 @@ for (const key of ["gamma", "red", "green", "blue", "brightness"]) {
     }
   };
 }
+function maintenanceClient() {
+  return client instanceof NapeBluetooth || client instanceof NapeReceiver
+    ? null
+    : client;
+}
 function maintenanceReady() {
+  if (client && !maintenanceClient())
+    throw Error("Connect over USB for device maintenance.");
   if (busy || autoSave.busy || dirty)
     throw Error(
       "Wait for settings to finish saving before starting device maintenance.",
@@ -2183,18 +2305,18 @@ async function chooseMaintenance(stock) {
   }
 }
 mountDeviceTools($("device-tools"), {
-  client: () => client,
+  client: maintenanceClient,
   stockClient: () => stockClient,
   connect: () => $("connect").click(),
   connectCustom: () => chooseMaintenance(false),
   connectStock: () => chooseMaintenance(true),
   state: () => ({
-    connected: !!(client || stockClient),
+    connected: !!(maintenanceClient() || stockClient),
     stock: !!stockClient,
     stockVerified: !!stockClient?.version,
     storage: deviceInfo?.state,
     live,
-    ready: checkReady(),
+    ready: !!maintenanceClient() && checkReady(),
     busy: busy || autoSave.busy,
   }),
   progress: transfer,

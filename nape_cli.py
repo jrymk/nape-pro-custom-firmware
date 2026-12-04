@@ -42,7 +42,7 @@ def parser_for(api):
   nape devices
   nape status
   nape backup-info original.npb
-  nape update --image np-custom-firmware-1.0.11.bin
+  nape update --image np-custom-firmware-1.1.0.bin
   nape config-read profiles.json
   nape config-write profiles.json
   nape configure
@@ -79,6 +79,7 @@ Exit codes: 0 success, 1 operation failed, 2 usage error, 3 boot unverified, 130
     add("devices", "List connected trackball and receiver HID interfaces", machine=True)
     add("status", "Show storage and live input status", machine=True)
     add("input-status", "Show sensor, motion, recovery and USB status", machine=True)
+    add("ble-discover", "Advertise over Bluetooth for 60 seconds without changing the selected input transport")
     add("stock-info", "Read the stock USB updater version", machine=True)
     add("configure", "Open the standalone profile editor")
     add("config-resume", "Cancel a partial profile upload and resume saved settings")
@@ -326,6 +327,9 @@ def execute(api, args, progress):
             )
         elif action == "install":
             api.StockUpdater(device, progress=progress).install(image)
+        elif action == "ble-discover":
+            m.request(0x39)
+            print("Bluetooth discovery requested for 60 seconds. Check input-status for radio progress.")
         elif action in ("status", "input-status"):
             result = {}
             if action == "status":

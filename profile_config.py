@@ -1,11 +1,11 @@
-"""NPCFG002 profile codec and USB configuration client shared by CLI and GUI."""
+"""NPCFG003 profile codec and USB configuration client shared by CLI and GUI."""
 
 import struct
 import zlib
 
 MEDIA = ('PLAYPAUSE', 'NEXTTRACK', 'PREVTRACK', 'MEDIASTOP', 'MUTE', 'VOLUMEUP', 'VOLUMEDOWN', 'EJECT')
 
-SIZE = 32 + 8 * (32 + 8 * 72)
+SIZE = 48 + 8 * (32 + 8 * 72)
 KINDS = [
     "Transparent",
     "Disabled",
@@ -133,7 +133,12 @@ def defaults():
         version=2,
         selector=6,
         initial_profile=255,
-        transport=0,
+        dim_layer_switch=False,
+        dim_led_permille=160,
+        dim_led_seconds=30,
+        layer_led_seconds=3,
+        profile_led_seconds=5,
+        idle_seconds=5,
         bond="00" * 12,
         debounce_ms=4,
         profiles=[],
@@ -178,7 +183,6 @@ def encode(c):
     if (
         not 0 <= c["selector"] < 7
         or c["initial_profile"] not in (*range(8), 255)
-        or c["transport"] not in (0, 1, 2)
     ):
         raise ValueError("Invalid global settings")
     if not 1 <= c["debounce_ms"] <= 30:
@@ -189,7 +193,7 @@ def encode(c):
     if all(p.get("disabled", False) for p in c["profiles"]) or (c["initial_profile"] != 255 and c["profiles"][c["initial_profile"]].get("disabled", False)):
         raise ValueError("Startup profile must be enabled")
     out = bytearray(SIZE)
-    out[:8] = b"NPCFG002"
+    out[:8] = b"NPCFG003"
     struct.pack_into(
         "<4B12sHH",
         out,
@@ -197,11 +201,19 @@ def encode(c):
         c["selector"],
         c["initial_profile"],
         0,
-        c["transport"],
+        0,
         bond,
         c["debounce_ms"],
         0,
     )
+    layer = c.get("layer_led_seconds", 3)
+    profile = c.get("profile_led_seconds", 5)
+    idle = c.get("idle_seconds", 5)
+    if not (1 <= layer <= 255 and 1 <= profile <= 255 and 0 <= idle <= 310 and idle % 5 == 0):
+        raise ValueError("Invalid battery timing")
+    out[10] = 0 if layer == 3 else layer
+    out[27] = 0 if profile == 5 else profile
+    out[11] = (63 if idle == 0 else 0 if idle == 5 else idle // 5) << 2
     correction = c.get("led_correction")
     if correction is not None:
         gamma = correction["gamma"]
@@ -210,7 +222,15 @@ def encode(c):
             raise ValueError("LED correction: gamma 10..40 (tenths), gains/brightness 0..100")
         out[26] = gamma
         out[28:32] = bytes(values)
-    pos = 32
+    dim = c.get("dim_led_permille", 160)
+    seconds = c.get("dim_led_seconds", 30)
+    if not isinstance(dim, int) or not 0 <= dim <= 1000 or not isinstance(seconds, int) or not 0 <= seconds <= 3600:
+        raise ValueError("Invalid dim indicator settings")
+    if not isinstance(c.get("dim_layer_switch", False), bool):
+        raise ValueError("Invalid layer brightness option")
+    out[36] = c.get("dim_layer_switch", False)
+    struct.pack_into("<HH", out, 32, dim, seconds)
+    pos = 48
     for p in c["profiles"]:
         name = p["name"].encode("utf-8")
         if len(name) > 23 or b"\0" in name:
@@ -297,22 +317,27 @@ def encode(c):
 
 
 def decode(data):
-    if len(data) != SIZE or data[:8] != b"NPCFG002":
+    if len(data) != SIZE or data[:8] != b"NPCFG003":
         raise ValueError("Unsupported profile configuration")
     c = defaults()
     selector, initial, reserved, transport, bond, debounce, reserved_time = struct.unpack_from(
         "<4B12sHH", data, 8
     )
     c.update(
+        dim_layer_switch=bool(data[36]),
+        dim_led_permille=struct.unpack_from("<H", data, 32)[0],
+        dim_led_seconds=struct.unpack_from("<H", data, 34)[0],
         selector=selector,
         initial_profile=initial,
-        transport=transport,
+        layer_led_seconds=data[10] or 3,
+        profile_led_seconds=data[27] or 5,
+        idle_seconds=0 if transport >> 2 == 63 else (transport >> 2 or 1) * 5,
         bond=bond.hex(),
         debounce_ms=debounce,
     )
     if data[26]:
         c["led_correction"] = dict(zip(("gamma", "red", "green", "blue", "brightness"), [data[26], *data[28:32]]))
-    pos = 32
+    pos = 48
     for p in c["profiles"]:
         name, rgb, hz, a = struct.unpack_from("<24s3sxHH", data, pos)
         if data[pos+27] > 1:
@@ -353,8 +378,8 @@ def decode(data):
 
 def require_current(client):
     device = client.request(0x30)
-    if len(device) != 48 or device[42] != 2 or struct.unpack_from("<I", device, 44)[0] < 0x10009:
-        raise ValueError("Update to the current firmware before editing settings (configuration v2 required).")
+    if len(device) != 48 or device[42] != 3 or struct.unpack_from("<I", device, 44)[0] < 0x10009:
+        raise ValueError("Update to the current firmware before editing settings (configuration v3 required).")
 
 
 def read(client):
@@ -388,7 +413,11 @@ def status(client):
     if len(d) != 48 or d[0] != 1:
         raise ValueError("Firmware does not support this editor")
     version = struct.unpack_from("<I", d, 44)[0]
-    return dict(
+    if version >= 0x1000c:
+        d = client.request(0x30, 1)
+        if len(d) != 48 or not d[35] & 0x80:
+            raise ValueError("Invalid power status reply")
+    result = dict(
         running=bool(d[1]),
         profile=d[2],
         buttons=d[3],
@@ -407,3 +436,13 @@ def status(client):
         scroll_multipliers=list(d[40:42]),
         firmware_version=f"{version >> 16}.{(version >> 8) & 255}.{version & 255}",
     )
+    if d[35] & 0x80:
+        result.update(battery_percent=d[34]-1 if d[34] else None,
+                      selector_contacts=(d[35] >> 2) & 3,
+                      power_source="charging" if d[35] & 2 else "USB" if d[35] & 1 else "battery")
+    if d[32] == ord("B"):
+        stages = ("idle", "PHY", "ROM", "host", "advertising", "connected", "subscribed",
+                  "encrypted", "security failed")
+        result["ble_last_stage"] = stages[d[33]] if d[33] < len(stages) else d[33]
+        result["ble_last_error"] = struct.unpack_from("<i", d, 36)[0]
+    return result

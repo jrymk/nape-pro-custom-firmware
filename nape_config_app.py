@@ -167,7 +167,7 @@ class Editor:
         ).grid(row=8, column=0, columnspan=5, sticky="w", padx=5, pady=10)
         ttk.Label(
             settings,
-            text="Transparent falls through to lower active layers. Higher layer numbers take priority.\nHold Bluetooth + turn the wheel to preview profiles; release to select.",
+            text="Transparent falls through to lower active layers. Higher layer numbers take priority.\nHold Round + turn the wheel to preview profiles; release to select.",
             wraplength=980,
         ).pack(anchor="w")
         self.global_vars = {}
@@ -178,15 +178,9 @@ class Editor:
                     "initial_profile",
                     ["Last used"] + [str(i + 1) for i in range(8)],
                 ),
-                (
-                    "Mouse output transport",
-                    "transport",
-                    [
-                        "Auto: switch selects radio / wired",
-                        "Wired only",
-                        "2.4 GHz only",
-                    ],
-                ),
+                ("Layer LED on battery (seconds, 255 always on)", "layer_led_seconds", None),
+                ("Profile LED on battery (seconds, 255 always on)", "profile_led_seconds", None),
+                ("Idle ball polling (seconds, multiples of 5, 0 disables)", "idle_seconds", None),
                 ("Button debounce (ms)", "debounce_ms", None),
             ]
         ):
@@ -209,7 +203,7 @@ class Editor:
             w.grid(row=row, column=1, sticky="w", padx=14)
         ttk.Label(
             global_tab,
-            text="Receiver pairing is imported from your verified stock .npb backup. No re-pairing or receiver firmware change.\n\nWired: mouse, keyboard shortcuts, and high-resolution scroll when enabled by the host.\nStock 2.4 GHz receiver: mouse buttons, X/Y, vertical/horizontal wheel. Keyboard actions are wired-only in this build.\nThe UI offers validated targets up to 500 Hz; 1000 Hz remains experimental.\nBluetooth, gestures, dial mode and custom HID modes are not implemented yet.\n\nSet DPI / motion / LED actions last until reset overrides, a profile change, or reboot. They do not write flash.\nUnused-release layer actions have no timeout. A subsequent action consumes the release action.\n\nRecovery: hold Bluetooth + M1 + M2 while powering on. Green pulses indicate USB recovery.\nUse nape.exe update --image <firmware.bin> to flash. Recovery does not start profiles, sensor or radio.\n\nUpload & save writes a verified alternate flash slot and applies the settings.\nThe previous slot remains available if the upload is interrupted. No companion process is required.",
+            text="Receiver pairing is imported from your verified stock .npb backup. No re-pairing or receiver firmware change.\n\nWired: mouse, keyboard shortcuts, and high-resolution scroll when enabled by the host.\nCombined firmware: mouse, keyboard and media actions work over USB, Bluetooth and the stock 2.4 GHz receiver.\nThe UI offers validated targets up to 500 Hz; 1000 Hz remains experimental.\nGestures, dial mode and custom HID modes are not implemented. Use the web editor for wheel mappings and all LED settings.\n\nSet DPI / motion / LED actions last until reset overrides, a profile change, or reboot. They do not write flash.\nUnused-release layer actions have no timeout. A subsequent action consumes the release action.\n\nRecovery: hold Bluetooth + M1 + M2 while powering on. Green pulses indicate USB recovery.\nUse nape.exe update --image <firmware.bin> to flash. Recovery does not start profiles, sensor or radio.\n\nUpload & save writes a verified alternate flash slot and applies the settings.\nThe previous slot remains available if the upload is interrupted. No companion process is required.",
             wraplength=950,
             justify="left",
         ).grid(row=6, column=0, columnspan=2, sticky="w", pady=20)
@@ -227,21 +221,24 @@ class Editor:
     def binding_kind(self, i):
         if self.loading:
             return
-        k, t, a, v = self.rows[i]
+        k, t, a, v, counts = self.rows[i]
         kind = cfg.KINDS.index(k.get())
-        if kind not in (3, 4, 9):
+        if kind not in (3, 4, 9, 14, 15, 16, 17):
             t.set("0")
         elif t.get() == "0":
             t.set("1")
-        if kind not in (2, 4):
+        if kind not in (2, 4, 10, 18):
             a.set("None")
         elif a.get() == "None":
             a.set("Mouse1")
         v.set(
             "1600"
-            if kind == 5
-            else "1" if kind == 6 else "FF6400" if kind == 7 else "0"
+            if kind in (5, 11, 14)
+            else "1" if kind in (6, 12, 15)
+            else "FF6400" if kind in (7, 13, 16)
+            else "100" if kind == 18 else "0"
         )
+        counts.set("0")
 
     def store_selection(self):
         p, l = self.current
@@ -264,7 +261,7 @@ class Editor:
         )
         for i, (k, t, a, v, counts) in enumerate(self.rows):
             kind = cfg.KINDS.index(k.get())
-            value = int(v.get().removeprefix("#"), 16 if kind == 7 else 10)
+            value = int(v.get().removeprefix("#"), 16 if kind in (7, 13, 16) else 10)
             ly["buttons"][i] = dict(
                 kind=kind, layer=int(t.get()), action=a.get(), value=value
             )
@@ -296,7 +293,7 @@ class Editor:
                     cfg.KINDS[b["kind"]],
                     b["layer"],
                     b["action"],
-                    f"{b['value']:06X}" if b["kind"] == 7 else b["value"],
+                    f"{b['value']:06X}" if b["kind"] in (7, 13, 16) else b["value"],
                     b.get("scroll_counts", 0),
                 ],
             ):
@@ -319,26 +316,13 @@ class Editor:
             value = self.config[key]
             if key == "initial_profile":
                 value = "Last used" if value == 255 else value + 1
-            if key == "transport":
-                value = [
-                    "Auto: switch selects radio / wired",
-                    "Wired only",
-                    "2.4 GHz only",
-                ][value]
             var.set(value)
 
     def snapshot(self):
         self.store_selection()
         for key, var in self.global_vars.items():
             value = var.get()
-            if key == "transport":
-                value = [
-                    "Auto: switch selects radio / wired",
-                    "Wired only",
-                    "2.4 GHz only",
-                ].index(value)
-            else:
-                value = (255 if value == "Last used" else int(value) - 1) if key == "initial_profile" else int(value)
+            value = (255 if value == "Last used" else int(value) - 1) if key == "initial_profile" else int(value)
             self.config[key] = value
         cfg.encode(self.config)
         return copy.deepcopy(self.config)

@@ -1,7 +1,18 @@
 /* Stock-receiver link backend and USB diagnostics. All radio state is owned by
  * the radio thread; persistence belongs to the profile configuration module. */
+#ifdef NAPE_COMBINED
+#include "radio_mode.h"
+#define nape_radio_start nape_ppt_start
+#define nape_radio_stop nape_ppt_stop
+#define nape_radio_connected nape_ppt_connected
+#define nape_radio_mouse nape_ppt_mouse
+#define nape_radio_keyboard nape_ppt_keyboard
+#define nape_radio_consumer nape_ppt_consumer
+#endif
+#include "nape_power.h"
 #include "patch_header_check.h"
 #include "ppt_simple.h"
+#include "receiver_config.h"
 #include "rom_api_for_zephyr.h"
 #include "service.h"
 #include "stock_codec.h"
@@ -12,9 +23,17 @@
 #include <zephyr/sys/byteorder.h>
 #ifdef NAPE_MAIN
 #include "report_transport.h"
-K_MSGQ_DEFINE(mouse_reports, 8, 32, 4);
-static atomic_t streaming;
+struct input_report {
+  uint8_t len, pdu[35];
+};
+K_MSGQ_DEFINE(mouse_reports, sizeof(struct input_report), 32, 4);
 K_SEM_DEFINE(stream_tick, 0, 1);
+static atomic_t streaming, idle_level, parked;
+void nape_ppt_idle(unsigned level) {
+  if (atomic_set(&idle_level, level) != level)
+    k_sem_give(&stream_tick);
+}
+bool nape_ppt_parked(void) { return atomic_get(&parked); }
 static void stream_timer(struct k_timer *timer) {
   ARG_UNUSED(timer);
   k_sem_give(&stream_tick);
@@ -23,9 +42,31 @@ K_TIMER_DEFINE(stream_clock, stream_timer, NULL);
 bool nape_radio_connected(void) { return atomic_get(&streaming) != 0; }
 bool nape_radio_mouse(uint8_t buttons, int16_t x, int16_t y, int8_t wheel,
                       int8_t pan) {
-  uint8_t pdu[8];
-  nape_rf_mouse_report(pdu, buttons, x, y, wheel, pan);
-  return atomic_get(&streaming) && !k_msgq_put(&mouse_reports, pdu, K_NO_WAIT);
+  struct input_report report = {0};
+  report.len = nape_rf_mouse_report(report.pdu, buttons, x, y, wheel, pan);
+  bool sent =
+      atomic_get(&streaming) && !k_msgq_put(&mouse_reports, &report, K_NO_WAIT);
+  if (sent)
+    k_sem_give(&stream_tick);
+  return sent;
+}
+bool nape_radio_keyboard(const uint8_t keys[8]) {
+  struct input_report report = {0};
+  report.len = nape_rf_keyboard_report(report.pdu, keys);
+  bool sent =
+      atomic_get(&streaming) && !k_msgq_put(&mouse_reports, &report, K_NO_WAIT);
+  if (sent)
+    k_sem_give(&stream_tick);
+  return sent;
+}
+bool nape_radio_consumer(uint8_t buttons) {
+  struct input_report report = {0};
+  report.len = nape_rf_consumer_report(report.pdu, buttons);
+  bool sent =
+      atomic_get(&streaming) && !k_msgq_put(&mouse_reports, &report, K_NO_WAIT);
+  if (sent)
+    k_sem_give(&stream_tick);
+  return sent;
 }
 #endif
 extern const T_ROM_HEADER_FORMAT nonsecure_rom_header;
@@ -35,6 +76,8 @@ static atomic_t stage, event_code, tx_count, rx_count, result, busy,
 static atomic_t irq_count, timeout_count;
 static atomic_t valid_count, exchange_tx, exchange_rx, connection_found;
 static atomic_t mouse_tx[3], mouse_rx[3];
+static uint8_t last_payload[44];
+static uint32_t payload_count;
 static uint8_t last_receive[16], capture[64], current_channel;
 static uint16_t capture_len, capture_stack, capture_rssi;
 static struct k_spinlock status_lock;
@@ -80,6 +123,19 @@ static void radio_isr(void) {
       atomic_inc(&rx_count);
       if (!((expected ^ crc) & 0xfeff) && !stack.is_max_length) {
         atomic_inc(&valid_count);
+        if (raw[3] != 7 && raw[3] != 5) {
+          k_spinlock_key_t payload_key = k_spin_lock(&status_lock);
+          ++payload_count;
+          memset(last_payload, 0, sizeof(last_payload));
+          memcpy(last_payload, raw + 2, MIN(len - 2, sizeof(last_payload)));
+          k_spin_unlock(&status_lock, payload_key);
+        }
+        /* Link-KM MD1R carries interface 0x0e and report ID 0 before
+         * its 32-byte raw-HID payload. Older receivers use interface 2. */
+        if (len >= 38 && raw[3] == 0x50 && raw[4] == 0x0e && raw[5] == 0)
+          nape_receiver_receive(raw + 6);
+        else if (len >= 37 && raw[3] == 0x50 && raw[4] == 2)
+          nape_receiver_receive(raw + 5);
         /* Stock 0x12722c accepts MD1R opcode 7 in reconnect state;
          * the older one-byte response is opcode 5. */
         atomic_set(
@@ -100,6 +156,12 @@ static void radio_isr(void) {
 }
 
 static bool radio_init(void) {
+#ifdef NAPE_COMBINED
+  if (!nape_radio_claim_ppt()) {
+    atomic_set(&result, 5);
+    return false;
+  }
+#endif
   atomic_set(&stage, 1);
   phy_hw_control_init(false);
   atomic_set(&stage, 2);
@@ -156,6 +218,13 @@ static bool radio_init(void) {
    * transmit-power setting. Start at 0 dBm for this short-range diagnostic. */
   ppt_set_tx_power_dbm(0.0f);
   atomic_set(&stage, 11);
+#ifdef CONFIG_PM
+  ppt_dlps_init();
+  if (nape_power_init()) {
+    atomic_set(&result, 6);
+    return false;
+  }
+#endif
   initialized = true;
   return true;
 }
@@ -285,10 +354,11 @@ static void reconnect(const uint8_t bytes[12], bool mouse, bool click) {
 }
 
 #ifdef NAPE_MAIN
-/* Initial live backend: stock ACK framing, keepalives, and rescan on loss.
- * Adaptive hopping and low-power scheduling remain separate work. */
+/* Stock ACK framing, queued input/configuration, idle parking and rescan.
+ * Adaptive channel hopping remains separate work. */
 static void stream_mouse(const uint8_t bond[12]) {
-  uint8_t pdu[8] = {0x3f}, wire[16];
+  struct input_report report = {.len = 8, .pdu = {0x3f}};
+  uint8_t wire[40], held_buttons = 0;
   unsigned seq = 0, misses = 0;
   bool pending = false;
   atomic_clear(&streaming);
@@ -300,26 +370,41 @@ static void stream_mouse(const uint8_t bond[12]) {
       reconnect(bond, false, false);
       pending = false;
       misses = 0;
-      memset(pdu, 0, 8);
-      pdu[0] = 0x3f;
+      memset(&report, 0, sizeof(report));
+      held_buttons = 0;
+      report.len = 8;
+      report.pdu[0] = 0x3f;
       if (atomic_get(&result))
         break;
       if (!atomic_get(&connection_found)) {
         k_msleep(100);
         continue;
       }
+      /* Clear stale receiver key state before accepting new input. */
+      struct input_report release = {.len = 9, .pdu = {0x10}};
+      k_msgq_put(&mouse_reports, &release, K_NO_WAIT);
+      release.len = 3;
+      release.pdu[0] = 0x11;
+      k_msgq_put(&mouse_reports, &release, K_NO_WAIT);
       atomic_set(&streaming, 1);
     }
     atomic_set(&stage, 16);
     if (!pending) {
       /* Repeat button state, never relative movement, during idle. */
-      memset(pdu + 2, 0, 6);
-      k_msgq_get(&mouse_reports, pdu, K_NO_WAIT);
+      memset(&report, 0, sizeof(report));
+      report.len = 8;
+      report.pdu[0] = 0x3f;
+      report.pdu[1] = held_buttons;
+      if (nape_receiver_next(report.pdu))
+        report.len = 35;
+      else
+        k_msgq_get(&mouse_reports, &report, K_NO_WAIT);
       pending = true;
     }
     ppt_reset_tx_fifo(0);
     ppt_set_hp(0, 1 | ((seq & 3) << 1));
-    size_t n = nape_rf_frame(wire, sizeof(wire), seq, 0, pdu, 8);
+    size_t n =
+        nape_rf_frame(wire, sizeof(wire), seq, 0, report.pdu, report.len);
     ppt_push_tx_data(n, wire);
     k_sem_reset(&radio_done);
     uint32_t before = atomic_get(&valid_count);
@@ -329,19 +414,68 @@ static void stream_mouse(const uint8_t bond[12]) {
       break;
     }
     if (atomic_get(&valid_count) != before) {
+      if (report.pdu[0] == 0x3f)
+        held_buttons = report.pdu[1];
       pending = false;
       seq++;
       misses = 0;
     } else
       misses++;
-    k_sem_take(&stream_tick, K_FOREVER);
+    unsigned idle = nape_ppt_config_recent() ? 0 : atomic_get(&idle_level);
+    if (idle && !pending && !held_buttons &&
+        !k_msgq_num_used_get(&mouse_reports)) {
+      k_timer_stop(&stream_clock);
+      ppt_execute_instruction(PPT_HW_INSTRUCTION_PTX_DISABLE);
+      if (atomic_set(&parked, idle == 2) != (idle == 2))
+        nape_maintenance_wake();
+      k_sem_reset(&stream_tick);
+      /* Recheck after reset: an input edge must not be lost at sleep entry. */
+      if (atomic_get(&idle_level) == idle &&
+          !k_msgq_num_used_get(&mouse_reports))
+        k_sem_take(&stream_tick, idle == 2 ? K_FOREVER : K_MSEC(100));
+      if (idle == 2 && !atomic_get(&stop_request)) {
+        /* Retain queued wake input while reacquiring the receiver. */
+        reconnect(bond, false, false);
+      }
+      if (atomic_clear(&parked))
+        nape_maintenance_wake();
+      k_timer_start(&stream_clock, K_MSEC(1), K_MSEC(1));
+    } else
+      k_sem_take(&stream_tick, K_FOREVER);
   }
   atomic_clear(&streaming);
   k_msgq_purge(&mouse_reports);
   k_timer_stop(&stream_clock);
-  /* Best-effort neutral release on orderly stop. */
-  if (!atomic_get(&result) && atomic_get(&connection_found))
-    mouse_test(false);
+  /* Bounded neutral releases also cover a transport switch while keys are
+   * held. Do not discard the queued release and leave the receiver latched. */
+  if (!atomic_get(&result) && atomic_get(&connection_found)) {
+    static const struct input_report releases[] = {
+        {.len = 8, .pdu = {0x3f}},
+        {.len = 9, .pdu = {0x10}},
+        {.len = 3, .pdu = {0x11}},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(releases); ++i) {
+      for (unsigned retry = 0; retry < 8; ++retry) {
+        ppt_reset_tx_fifo(0);
+        ppt_set_hp(0, 1 | ((seq & 3) << 1));
+        size_t n = nape_rf_frame(wire, sizeof(wire), seq, 0, releases[i].pdu,
+                                 releases[i].len);
+        ppt_push_tx_data(n, wire);
+        k_sem_reset(&radio_done);
+        uint32_t before = atomic_get(&valid_count);
+        ppt_execute_instruction(PPT_HW_INSTRUCTION_PTX_ENABLE);
+        if (k_sem_take(&radio_done, K_MSEC(3))) {
+          atomic_set(&result, 4);
+          return;
+        }
+        if (atomic_get(&valid_count) != before) {
+          seq++;
+          break;
+        }
+        k_msleep(1);
+      }
+    }
+  }
 }
 bool nape_radio_start(const uint8_t bond[12]) {
   if (!atomic_cas(&busy, 0, 1))
@@ -358,6 +492,7 @@ void nape_radio_stop(void) {
   if (!atomic_get(&busy))
     return;
   atomic_set(&stop_request, 1);
+  k_sem_give(&stream_tick);
   struct radio_command cmd = {.op = 0x23};
   k_msgq_put(&radio_commands, &cmd, K_MSEC(50));
   for (unsigned i = 0; i < 500 && atomic_get(&busy); i++)
@@ -386,6 +521,7 @@ static void radio_thread(void *a, void *b, void *c) {
     atomic_set(&result, 0);
     if (!initialized && !radio_init()) {
       atomic_set(&stage, 9);
+      atomic_clear(&busy);
       continue;
     }
     WR_PPT_REG(PRO_IMR, 0);
@@ -397,6 +533,8 @@ static void radio_thread(void *a, void *b, void *c) {
       stream_mouse(cmd.bond);
     }
 #endif
+    /* A completed or failed worker command must permit a later retry. */
+    atomic_clear(&busy);
   }
 }
 K_THREAD_DEFINE(radio_worker, 4096, radio_thread, NULL, NULL, NULL, 5, 0, 0);
@@ -433,8 +571,21 @@ int radio_probe_request(const struct packet *p, struct packet *r) {
     return OK;
   }
   if (p->op == 0x25) {
-    if (p->len || p->offset > 4)
+    if (p->len || p->offset > 6)
       return BAD_PACKET;
+    if (p->offset == 6) {
+      nape_receiver_status(r->data);
+      r->len = 48;
+      return OK;
+    }
+    if (p->offset == 5) {
+      k_spinlock_key_t key = k_spin_lock(&status_lock);
+      sys_put_le32(payload_count, r->data);
+      memcpy(r->data + 4, last_payload, 44);
+      k_spin_unlock(&status_lock, key);
+      r->len = 48;
+      return OK;
+    }
     if (p->offset == 4) {
       for (unsigned i = 0; i < 3; ++i) {
         sys_put_le32(atomic_get(&mouse_tx[i]), r->data + i * 8);
@@ -484,6 +635,7 @@ int radio_probe_request(const struct packet *p, struct packet *r) {
     return BAD_STATE;
   if (p->op == 0x23)
     atomic_set(&stop_request, 1);
+  k_sem_give(&stream_tick);
   struct radio_command cmd = {.op = p->op};
   if (p->len)
     memcpy(cmd.bond, p->data, 12);

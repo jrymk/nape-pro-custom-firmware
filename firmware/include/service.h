@@ -10,7 +10,8 @@
 #define JOURNAL 0x89000u
 #define OTA_BASE 0x9c000u
 #define OTA_LEN 0x59000u
-#define RESTORE_OVERRIDE_CONFIRM 0x4f4c4442u /* explicit older-backup consent */
+#define RESTORE_OVERRIDE_CONFIRM 0x4f4c4442u /* explicit older-backup consent  \
+                                              */
 #define FAMILY "NAPE-MAINT/v1"
 enum state { PROTECTED, FORMATTING, OWNED, RESTORING, RESTORED, CONFLICT };
 enum op {
@@ -55,8 +56,9 @@ bool board_layout_ok(void);
 bool supported_layout(bool bank_switch, uint32_t app_address,
                       uint32_t app_length, uint32_t ota_address,
                       uint32_t ota_length, uint32_t ftl_address);
+void nape_maintenance_wake(void);
 void service_reset(void);
 bool service_idle(void);
 void service_boot(void);
 enum state service_storage_state(void);
-void service_handle(const struct packet *in, struct packet *out);
+void service_handle(const struct packet *in, struct packet *out, bool wireless);

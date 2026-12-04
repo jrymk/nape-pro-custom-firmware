@@ -41,12 +41,7 @@ enum nape_binding_kind {
   NAPE_LAYER_RELEASE_RESET,
   NAPE_REPEAT_OUTPUT
 };
-enum nape_motion_mode {
-  NAPE_INHERIT,
-  NAPE_POINTER,
-  NAPE_SCROLL,
-  NAPE_NONE
-};
+enum nape_motion_mode { NAPE_INHERIT, NAPE_POINTER, NAPE_SCROLL, NAPE_NONE };
 struct nape_binding {
   uint8_t kind, layer;
   uint16_t output; /* action ID, or unused-release action; 0 = none */
@@ -84,7 +79,8 @@ enum nape_input_event_kind {
   NAPE_MOTION,
   NAPE_PROFILE_PREVIEW,
   NAPE_PROFILE_COMMIT,
-  NAPE_CONTEXT_CHANGED
+  NAPE_CONTEXT_CHANGED,
+  NAPE_LAYER_CHANGED
 };
 struct nape_input_event {
   uint8_t kind, profile;
@@ -129,7 +125,8 @@ void nape_input_tick(struct nape_input *, uint32_t now_ms);
 void nape_input_motion(struct nape_input *, int32_t x, int32_t y);
 struct nape_motion_settings
 nape_input_motion_settings(const struct nape_input *);
-void nape_input_color(const struct nape_input *, uint8_t rgb[3]);
+/* Returns true when a layer or binding supplies the indicator color. */
+bool nape_input_color(const struct nape_input *, uint8_t rgb[3]);
 uint16_t nape_input_scroll_counts(const struct nape_input *);
 /* Release outputs before changing profile; held physical buttons are ignored
  * until released. Also useful when replacing settings or losing a transport. */

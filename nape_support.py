@@ -12,7 +12,7 @@ from pathlib import Path
 
 import profile_config as cfg
 
-VERSION = "1.3.3"
+VERSION = "1.1.0"
 
 
 class Progress:
@@ -106,9 +106,7 @@ def config_summary(c):
     return dict(
         kind="custom profiles",
         schema=c["version"],
-        transport=["Auto (physical switch)", "Wired only", "2.4 GHz only"][
-            c["transport"]
-        ],
+        transport="Auto (physical switch)",
         initial_profile="Last used" if c["initial_profile"] == 255 else c["initial_profile"] + 1,
         receiver_pairing=(
             "present" if bytes.fromhex(c["bond"]) != bytes(12) else "not configured"

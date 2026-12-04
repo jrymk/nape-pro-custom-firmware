@@ -7,7 +7,7 @@ export function installProfileDrag(host, commit) {
     suppressClick = false;
   host.addEventListener("pointerdown", (e) => {
     const tab = e.target.closest(".profile-tab");
-    if (e.button !== 0 || !tab) return;
+    if (e.pointerType === "touch" || e.button !== 0 || !tab) return;
     const items = [...host.querySelectorAll(".profile-item")];
     drag = {
       id: e.pointerId,

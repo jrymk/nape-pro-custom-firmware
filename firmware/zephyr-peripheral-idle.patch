@@ -1,0 +1,113 @@
+diff --git a/drivers/adc/adc_rtl87x2g.c b/drivers/adc/adc_rtl87x2g.c
+index 6748b60a..33ee52ad 100644
+--- a/drivers/adc/adc_rtl87x2g.c
++++ b/drivers/adc/adc_rtl87x2g.c
+@@ -208,6 +208,7 @@ static int adc_rtl87x2g_pm_action(const struct device *dev, enum pm_device_actio
+ 	case PM_DEVICE_ACTION_SUSPEND:
+ 
+ 		ADC_DLPSEnter(adc, &data->store_buf);
++		clock_control_off(RTL87X2G_CLOCK_CONTROLLER, (clock_control_subsys_t)&cfg->clkid);
+ 
+ 		/* Move pins to sleep state */
+ 		err = pinctrl_apply_state(cfg->pcfg, PINCTRL_STATE_SLEEP);
+@@ -216,6 +217,7 @@ static int adc_rtl87x2g_pm_action(const struct device *dev, enum pm_device_actio
+ 		}
+ 		break;
+ 	case PM_DEVICE_ACTION_RESUME:
++		clock_control_on(RTL87X2G_CLOCK_CONTROLLER, (clock_control_subsys_t)&cfg->clkid);
+ 		/* Set pins to active state */
+ 		err = pinctrl_apply_state(cfg->pcfg, PINCTRL_STATE_DEFAULT);
+ 		if (err < 0) {
+diff --git a/drivers/pwm/pwm_rtl87x2g.c b/drivers/pwm/pwm_rtl87x2g.c
+index 39068849..e63aac40 100644
+--- a/drivers/pwm/pwm_rtl87x2g.c
++++ b/drivers/pwm/pwm_rtl87x2g.c
+@@ -32,11 +32,8 @@ struct pwm_rtl87x2g_data
+     /** Timer clock (Hz). */
+     uint32_t tim_clk;
+ #ifdef CONFIG_PM_DEVICE
+-    union
+-    {
+-        TIMStoreReg_Typedef tim_store_buf;
+-        ENHTIMStoreReg_Typedef enhtim_store_buf;
+-    } store_buf;
++    uint32_t period_cycles, pulse_cycles;
++    pwm_flags_t flags;
+     bool is_high_duty;
+ #endif
+ };
+@@ -163,6 +160,9 @@ static int pwm_rtl87x2g_set_cycles(const struct device *dev, uint32_t channel,
+     }
+ 
+ #ifdef CONFIG_PM_DEVICE
++            data->period_cycles = period_cycles;
++            data->pulse_cycles = pulse_cycles;
++            data->flags = flags;
+             data->is_high_duty = (pulse_cycles > (period_cycles >> 1));
+             if ((flags & PWM_POLARITY_INVERTED))
+             {
+@@ -185,6 +185,8 @@ static int pwm_rtl87x2g_get_cycles_per_sec(const struct device *dev,
+     return 0;
+ }
+ 
++static int pwm_rtl87x2g_init(const struct device *dev);
++
+ #ifdef CONFIG_PM_DEVICE
+ static int pwm_rtl87x2g_pm_action(const struct device *dev,
+                                   enum pm_device_action action)
+@@ -194,22 +196,17 @@ static int pwm_rtl87x2g_pm_action(const struct device *dev,
+     void *timer_base = (void *)config->reg;
+     int err;
+ 
+-    extern void ENHTIM_DLPSEnter(void *PeriReg, void *StoreBuf);
+-    extern void ENHTIM_DLPSExit(void *PeriReg, void *StoreBuf);
+-    extern void TIM_DLPSEnter(void *PeriReg, void *StoreBuf);
+-    extern void TIM_DLPSExit(void *PeriReg, void *StoreBuf);
+-
+     switch (action)
+     {
+     case PM_DEVICE_ACTION_SUSPEND:
+ 
+         if (config->is_enhanced)
+         {
+-            ENHTIM_DLPSEnter(timer_base, &data->store_buf);
++            ENHTIM_Cmd(timer_base, DISABLE);
+         }
+         else
+         {
+-            TIM_DLPSEnter(timer_base, &data->store_buf);
++            TIM_Cmd(timer_base, DISABLE);
+         }
+ 
+         /* Move pins to sleep state */
+@@ -232,22 +229,14 @@ static int pwm_rtl87x2g_pm_action(const struct device *dev,
+ 
+         break;
+     case PM_DEVICE_ACTION_RESUME:
+-        /* Set pins to active state */
+-        err = pinctrl_apply_state(config->pcfg, PINCTRL_STATE_DEFAULT);
+-        if (err < 0)
+-        {
+-            return err;
+-        }
+-
+-        if (config->is_enhanced)
+-        {
+-            ENHTIM_DLPSExit(timer_base, &data->store_buf);
+-        }
+-        else
+-        {
+-            TIM_DLPSExit(timer_base, &data->store_buf);
+-        }
+-
++        /* Realtek's DLPS helpers snapshot/restore the entire timer bank,
++         * ignoring timer_base. Per-device runtime PM must never call them:
++         * resuming one PWM would overwrite its already-running neighbors.
++         * Reinitialize only this timer's clock/pin and replay its last output. */
++        err = pwm_rtl87x2g_init(dev);
++        if (err) return err;
++        return pwm_rtl87x2g_set_cycles(dev, 0, data->period_cycles,
++                                      data->pulse_cycles, data->flags);
+         break;
+     default:
+         return -ENOTSUP;

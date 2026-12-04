@@ -1,0 +1,3 @@
+# Unified-diff context needs its leading space, including before tabs and on
+# blank lines. Validate these files with git apply, not source whitespace rules.
+*.patch text eol=lf -whitespace

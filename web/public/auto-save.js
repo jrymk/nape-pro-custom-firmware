@@ -12,6 +12,7 @@ export class AutoSave {
     this.revision = this.applied = this.saved = 0;
     this.enabled = this.busy = false;
     this.timer = null;
+    this.generation = 0;
   }
   get pending() {
     return this.revision !== this.saved;
@@ -29,6 +30,7 @@ export class AutoSave {
   }
   stop() {
     this.enabled = false;
+    this.generation++;
     clearTimeout(this.timer);
   }
   schedule(delay) {
@@ -39,6 +41,7 @@ export class AutoSave {
   async flush() {
     if (!this.enabled || this.busy || !this.pending) return;
     const revision = this.revision;
+    const generation = this.generation;
     const persist = this.applied === revision;
     const remaining = this.idle - (Date.now() - this.lastEdit);
     if (persist && remaining > 0) {
@@ -50,14 +53,16 @@ export class AutoSave {
     try {
       if (persist) {
         await this.save();
-        this.saved = revision;
+        if (generation === this.generation) this.saved = revision;
       } else {
         await this.apply();
-        this.applied = revision;
+        if (generation === this.generation) this.applied = revision;
       }
     } catch (e) {
-      this.stop(); // Keep unsaved edits, but never loop on a failing flash write.
-      this.error(e);
+      if (generation === this.generation) {
+        this.stop(); // Keep unsaved edits, but never loop on a failing flash write.
+        this.error(e);
+      }
     } finally {
       this.busy = false;
       this.changed();

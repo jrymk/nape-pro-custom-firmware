@@ -1,0 +1,43 @@
+--- a/soc/arm/realtek_bee/rtl87x2g/power.c
++++ b/soc/arm/realtek_bee/rtl87x2g/power.c
+@@ -212,7 +212,8 @@
+ }
+ 
+ /* Initialize power system */
+-static int rtl87x2g_power_init(void)
++bool rtl87x2g_pm_ready;
++int rtl87x2g_power_init(void)
+ {
+ 	int ret = 0;
+ 
+@@ -236,5 +237,12 @@
+ 	return ret;
+ }
+ 
+-/* do it after lowerstack entry */
+-SYS_INIT(rtl87x2g_power_init, POST_KERNEL, 1);
+\ No newline at end of file
++/* Custom applications may defer lowerstack startup until after main(). */
++#ifdef CONFIG_REALTEK_BT
++static int rtl87x2g_power_auto_init(void) {
++ int rc = rtl87x2g_power_init();
++ rtl87x2g_pm_ready = !rc;
++ return rc;
++}
++SYS_INIT(rtl87x2g_power_auto_init, POST_KERNEL, 1);
++#endif
+--- a/kernel/idle.c
++++ b/kernel/idle.c
+@@ -74,7 +74,11 @@
+ 
+ #ifdef CONFIG_PM
+ 		extern void (*power_manager_slave_inact_action_handler)(void);
+-		power_manager_slave_inact_action_handler();
++		extern bool rtl87x2g_pm_ready;
++		if (rtl87x2g_pm_ready)
++			power_manager_slave_inact_action_handler();
++		else
++			k_cpu_idle();
+ #else
+ 		k_cpu_idle();
+ #endif

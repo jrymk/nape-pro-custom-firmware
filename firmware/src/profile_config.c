@@ -29,28 +29,40 @@ static bool action_valid(uint16_t a) {
          ((a & 0x8000) && !(a & 0x7800) && (a & 127) >= 4 && (a & 127) <= 115);
 }
 bool nape_config_decode(struct nape_config *c, const uint8_t *wire, size_t n) {
-  if (n != NAPE_CONFIG_SIZE || memcmp(wire, "NPCFG002", 8))
+  if (n != NAPE_CONFIG_SIZE || memcmp(wire, "NPCFG003", 8))
     return false;
   memset(c, 0, sizeof(*c));
   c->input.selector_button = wire[8];
   c->initial_profile = wire[9];
-  c->transport = wire[11];
+  c->layer_led_seconds = wire[10];
+  c->profile_led_seconds = wire[27];
+  /* Low two bits used to select transport. The switch now selects it. */
+  c->idle_steps_5s = wire[11] >> 2;
   memcpy(c->bond, wire + 12, 12);
   c->debounce_ms = r16(wire + 24);
   c->led_gamma = wire[26];
   memcpy(c->led_gain, wire + 28, 3);
   c->led_brightness = wire[31];
+  c->dim_led_permille = r16(wire + 32);
+  c->dim_led_seconds = r16(wire + 34);
+  if (c->dim_led_permille > 1000 || c->dim_led_seconds > 3600)
+    return false;
+  c->dim_layer_switch = wire[36];
+  if (wire[36] > 1)
+    return false;
+  for (unsigned i = 37; i < 48; ++i)
+    if (wire[i])
+      return false;
   if (c->input.selector_button >= 7 ||
       (c->initial_profile >= 8 && c->initial_profile != NAPE_START_LAST) ||
-      wire[10] || c->transport > 2 || c->debounce_ms < 1 ||
-      c->debounce_ms > 30 || wire[27])
+      c->debounce_ms < 1 || c->debounce_ms > 30)
     return false;
   if (c->led_gamma && (c->led_gamma < 10 || c->led_gamma > 40))
     return false;
   for (unsigned i = 28; i < 32; i++)
     if (wire[i] > 100 || (!c->led_gamma && wire[i]))
       return false;
-  const uint8_t *p = wire + 32;
+  const uint8_t *p = wire + 48;
   for (unsigned i = 0; i < 8; i++) {
     struct nape_profile *pr = &c->input.profile[i];
     memcpy(pr->name, p, 24);
@@ -152,16 +164,21 @@ bool nape_config_decode(struct nape_config *c, const uint8_t *wire, size_t n) {
 }
 void nape_config_encode(uint8_t *wire, const struct nape_config *c) {
   memset(wire, 0, NAPE_CONFIG_SIZE);
-  memcpy(wire, "NPCFG002", 8);
+  memcpy(wire, "NPCFG003", 8);
   wire[8] = c->input.selector_button;
   wire[9] = c->initial_profile;
-  wire[11] = c->transport;
+  wire[10] = c->layer_led_seconds;
+  wire[11] = c->idle_steps_5s << 2;
+  wire[27] = c->profile_led_seconds;
   memcpy(wire + 12, c->bond, 12);
   w16(wire + 24, c->debounce_ms);
   wire[26] = c->led_gamma;
   memcpy(wire + 28, c->led_gain, 3);
   wire[31] = c->led_brightness;
-  uint8_t *p = wire + 32;
+  w16(wire + 32, c->dim_led_permille);
+  w16(wire + 34, c->dim_led_seconds);
+  wire[36] = c->dim_layer_switch;
+  uint8_t *p = wire + 48;
   for (unsigned i = 0; i < 8; i++) {
     const struct nape_profile *pr = &c->input.profile[i];
     memcpy(p, pr->name, 24);
@@ -196,6 +213,8 @@ void nape_config_default(struct nape_config *c) {
   c->input.selector_button = 6;
   c->initial_profile = NAPE_START_LAST;
   c->debounce_ms = 4;
+  c->dim_led_permille = 160;
+  c->dim_led_seconds = 30;
   const uint8_t colors[8][3] = {{255, 100, 0}, {160, 0, 255}, {200, 200, 200},
                                 {0, 180, 255}, {0, 200, 70},  {255, 0, 100},
                                 {80, 80, 255}, {255, 180, 0}};

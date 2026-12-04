@@ -2,7 +2,9 @@
 # binaries, build dependencies and local research out even after `git add .`.
 /*
 !/.gitignore
+!/.gitattributes
 !/README.md
+!/CHANGELOG.md
 !/docs/
 !/firmware/
 !/tools/
@@ -43,6 +45,5 @@ node_modules/
 dist/
 build/
 
-# Development-only suites and bring-up tools stay local.
-/web/tests/
+# Device-specific bring-up captures stay local; regression suites are versioned.
 /firmware/diagnostic/

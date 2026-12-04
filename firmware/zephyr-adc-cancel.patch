@@ -1,0 +1,32 @@
+--- a/drivers/adc/adc_rtl87x2g.c
++++ b/drivers/adc/adc_rtl87x2g.c
+@@ -192,6 +192,29 @@
+ 		adc_context_on_sampling_done(&data->ctx, dev);
+ 	}
+ }
++
++#ifdef CONFIG_ADC_ASYNC
++/* Nape battery samples use one-shot sequences without extra samplings. A lost
++ * completion IRQ must not retain the ADC context lock or power reference. */
++void adc_rtl87x2g_cancel(const struct device *dev, struct k_poll_signal *signal)
++{
++	struct adc_rtl87x2g_data *data = dev->data;
++	const struct adc_rtl87x2g_config *cfg = dev->config;
++	ADC_TypeDef *adc = (ADC_TypeDef *)cfg->reg;
++	unsigned int key = irq_lock();
++	unsigned int complete;
++	int result;
++
++	k_poll_signal_check(signal, &complete, &result);
++	if (!complete && data->ctx.asynchronous && data->ctx.signal == signal) {
++		ADC_Cmd(adc, ADC_ONE_SHOT_MODE, DISABLE);
++		ADC_INTConfig(adc, ADC_INT_ONE_SHOT_DONE, DISABLE);
++		ADC_ClearINTPendingBit(adc, ADC_INT_ONE_SHOT_DONE);
++		adc_context_complete(&data->ctx, -ETIMEDOUT);
++	}
++	irq_unlock(key);
++}
++#endif
+ 
+ #ifdef CONFIG_PM_DEVICE
+ static int adc_rtl87x2g_pm_action(const struct device *dev, enum pm_device_action action)

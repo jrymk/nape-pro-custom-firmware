@@ -1,5 +1,17 @@
 # Nape Studio — WebHID editor
 
+
+### Wireless profile editing
+
+On a Bluetooth-editor firmware build, select the host slot paired with this computer or phone. Open the HTTPS dashboard in a Web Bluetooth browser, tap **Bluetooth**, and choose **Nape Pro BLE** or the numbered slot. The first connection loads profiles. Edits preview on the paired trackball, then save with a full configuration readback. On a phone, tap a control on the map to edit it and tap **← Map** to return. Device settings and JSON import/export are on **Device**. Firmware updates and stock-data backup and restore use the USB connection.
+
+
+### Stock receiver configuration
+
+With combined firmware, select 2.4G on the trackball and **2.4G** in the dashboard, then choose **Keychron Link-KM**. Profiles, LED controls, live preview, save and readback work through the receiver; the trackball USB cable is unnecessary. Move or click the trackball first if it has parked overnight. Firmware updates and stock backup/restore still require the trackball USB cable.
+
+The combined build supports USB, Bluetooth and the existing receiver bond. Switching Bluetooth/2.4G briefly restarts the controller while preserving profiles and bonds. Mouse, keyboard and media work on all three paths.
+
 ## Run locally
 
 Requires Node.js 22 or newer. From this directory:
@@ -23,12 +35,15 @@ The fixed workspace fits the browser. Profiles and Device are separate side tabs
 - Graphical keyboard/mouse assignment, compact action buttons, and a hover capture area. Keyboard modifiers can be toggled on the graphical keyboard. Capture suppresses cancellable mouse defaults; browser/OS-reserved shortcuts may not reach the page. Mouse buttons 4/5 conventionally mean Back/Forward, but applications may remap them.
 - Profile name, color, report rate and selector tap action.
 - Layer DPI, pointer/scroll mode, scroll sensitivity, orientation, and LED inherit/solid/off.
-- Mouse and wired keyboard outputs; hold/toggle layers; unused-release actions; DPI/motion/LED overrides and reset; transparent/disabled bindings.
-- Device transport, startup profile, and debounce.
+- Mouse, keyboard and media outputs; hold/toggle layers; unused-release actions; DPI/motion/LED overrides and reset; transparent/disabled bindings.
+- Startup profile and debounce. In the Bluetooth build the Bluetooth switch routes mouse, keyboard and media input over BLE while USB remains available for configuration.
+- Bluetooth has three host slots. Hold Round, then tap 01, 02 or 03 to select the corresponding slot. The LED flashes blue once, twice or three times as soon as the numbered button is pressed, then stays dark. Releasing selects the slot. Hold the same two buttons for three seconds to replace that slot's bond. While the LED flashes blue, choose **Nape Pro BLE 1**, **2**, or **3** for that slot on the new host within 60 seconds. An upgrade keeps the existing bond in slot 1 under **Nape Pro BLE**. The selected slot is remembered across power cycles. Round + wheel still selects a firmware profile.
+- On battery, full/dim brightness, profile/layer display times, dim duration and dim-only layer changes are configurable. Holding Round keeps the profile indication at configured full brightness. 2.4G uses 100 ms keepalives once input rests and the LED is dark, then parks radio traffic after 60 seconds of inactivity. Input wakes it. Recent receiver configuration holds the link awake for 15 seconds. Overnight 2.4G current and wake latency still require bench measurement.
+- The Device tab shows estimated battery percentage and power source. The BLE trial exposes the Bluetooth Battery Service. Wired hosts can read mouse HID feature report 5 for battery strength.
 - Receiver bond import from a verified `.npb` archive. This imports the pairing record into the configuration; it does not restore the archive or initialize storage.
 - Runtime status and resume saved input.
 
-Macros, arbitrary-angle rotation, gestures, Bluetooth and fresh receiver pairing are not implemented in the current firmware. Keyboard shortcuts use USB HID usages (symbol names assume a US layout) and currently work only over wired USB. The stock receiver supports the existing experimental mouse path.
+Macros, arbitrary-angle rotation, gestures and fresh receiver pairing are not implemented in the current firmware. Keyboard shortcuts use USB HID usages (symbol names assume a US layout) and work over wired USB and Bluetooth. The combined build supports mouse, keyboard and media through the stock receiver.
 
 ## Action behaviors and layer P
 
@@ -38,11 +53,11 @@ Hold outputs stay pressed, or can repeat presses at a configurable 20–2,000 ms
 
 Round always holds P (layer 7). P's clockwise/counterclockwise wheel actions are reserved for next/previous profile; all its other buttons and layer settings remain editable. Round release commits a wheel-selected profile; otherwise an unused release runs the profile's configured release action without a timeout. Inherited pointer jitter does not consume this action. Explicit layer motion/DPI/orientation and other resolved actions do. If another binding activates P without Round, its wheel switches profiles immediately. 
 
-Use **`np-custom-firmware-1.0.11.bin`** (firmware `1.0.11`) with this editor. It includes behaviors, P, profile slots, wheel mappings, orientation, wired media controls and RAM preview. The current configuration is JSON version 2 / NPCFG002, 4,896 bytes. Incompatible custom settings reset to defaults at boot; old JSON is rejected. No compatibility conversion is performed. The ownership header and protected stock-data backup/restore protocol are unchanged. A settings reset also clears the custom receiver pairing field: import it again from your verified stock `.npb` archive.
+Use the prepared **`np-custom-firmware-1.1.0.bin`** combined build with this source version of the editor. Wire configuration is NPCFG003, 4,912 bytes; profile JSON remains version 2. NPCFG002 flash slots are incompatible and fall back to defaults. Export profiles with the old matching client before upgrading. Supported version-2 JSON can be imported and re-encoded with defaults for omitted new settings. The ownership header and protected stock-data backup/restore protocol are unchanged. If receiver pairing resets, import it again from your verified stock `.npb` archive. See [release preparation](../docs/RELEASING.md) for validation and publication status.
 
-Update with `nape.exe update --image np-custom-firmware-1.0.11.bin`. Refresh the editor after updating; it reconnects and reads the device automatically. Current Python clients use the same v2 codec; packaged desktop executables must be rebuilt when the codec changes.
+Update with the rebuilt utility: `nape.exe update --image np-custom-firmware-1.1.0.bin`. Refresh the matching editor after updating; it reconnects and reads the device automatically. Python and browser clients use the same NPCFG003 wire codec. An older packaged executable must be replaced with one built from this source.
 
-Consumer usage definitions follow the [USB-IF HID Usage Tables](https://www.usb.org/sites/default/files/hut1_3_0.pdf). The stock wireless receiver still carries mouse reports only.
+Consumer usage definitions follow the [USB-IF HID Usage Tables](https://www.usb.org/sites/default/files/hut1_3_0.pdf). The combined build sends keyboard and media reports through the stock receiver as well as mouse reports.
 
 The **Device** panel provides custom USB firmware updates (including recovery), first install through stock 1.3.3-r, verified stock-user-data backup/adoption, restoration of original data or data plus official stock 1.3.3, reboot, file inspection, full-dump `.npb` extraction/comparison and offline MPTool `prepare-bin`. Files stay local. Profile editing remains disabled in protected/recovery mode, while maintenance remains available.
 
@@ -68,7 +83,9 @@ Do not publish firmware dumps, `.npb` archives or user JSON as web assets. The l
 
 ## Development
 
-`public/schema.js` implements the NPCFG002 codec. `public/hid.js` owns the serialized HID protocol and verified upload. `public/app.js` handles the editor; `public/auto-save.js` serializes live application and idle saves.
+`public/schema.js` implements the NPCFG003 codec. `public/profile-client.js` owns serialized configuration transactions and verified upload; `hid.js`, `bluetooth.js` and `receiver.js` supply packet transports. `public/app.js` composes the editor; `public/auto-save.js` schedules live application and idle saves with connection-generation guards.
+
+Run hardware-free regressions from the repository with `python tools/run_tests.py --sdk-work <SDK directory> --cc <C11 compiler>`. See `docs/CODE_REVIEW.md` for coverage and hardware checks still required.
 
 Hardware writes must be tested using a freshly read configuration and a backup.
 
